@@ -138,6 +138,8 @@ static void ntp_task(void* arg) {
   esp_task_wdt_add(nullptr);
   unsigned long lastLog = 0;
   unsigned long lastHouse = 0;
+  unsigned long lastHealth = 0;
+  bool bootHealthy = false;
   for (;;) {
     /* wake on INTn; drain socket */
     ntp_wait_for_packet(50 /* ms */);
@@ -159,6 +161,20 @@ static void ntp_task(void* arg) {
       if (g_wifi) g_wifi->loop();
 #endif
       if (g_web) g_web->loop();
+
+      /* a late lease still counts as a good start */
+      if (!bootHealthy && nowMs - lastHealth >= 1000) {
+        lastHealth = nowMs;
+        uint32_t ip = 0;
+        bool up = (g_ethernet && g_ethernet->getIpAddr(ip));
+#if CONFIG_SOC_WIFI_SUPPORTED
+        up = up || (g_wifi && g_wifi->getIpAddr(ip));
+#endif
+        if (up) {
+          cfg_boot_healthy();
+          bootHealthy = true;
+        }
+      }
 
       unsigned long now = esp_timer_get_time() / 1000000ULL;
       if (now - lastLog >= 60) {
@@ -382,15 +398,6 @@ void app_main() {
 
   ESP_LOGI(TAG, "Waiting for network connection...");
   vTaskDelay(pdMS_TO_TICKS(5000));
-
-  {
-    uint32_t ip = 0;
-    bool up = (g_ethernet && g_ethernet->getIpAddr(ip));
-#if CONFIG_SOC_WIFI_SUPPORTED
-    up = up || (g_wifi && g_wifi->getIpAddr(ip));
-#endif
-    if (up) cfg_boot_healthy();
-  }
 
   if (Config::getUseDisplay()) {
     ESP_LOGI(TAG, "Initializing display...");
