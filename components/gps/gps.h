@@ -104,7 +104,12 @@ public:
   uint64_t getLastPpsMonotonicUs() const { return lastPpsMonotonicUs; }
   // holdover: live TCXO-referenced frequency
   double getFrequencyPpm() const;
-  uint64_t getLastNmeaUpdateUs() const { return lastNmeaUpdateUs; }
+  /* the UART task writes this 64-bit stamp; read until both halves agree */
+  uint64_t getLastNmeaUpdateUs() const {
+    uint64_t a, b;
+    do { a = lastNmeaUpdateUs; b = lastNmeaUpdateUs; } while (a != b);
+    return a;
+  }
   void getStats(GpsStats& out) const;
   /* Copy the published satellite table. Returns the count written. */
   int getSatellites(GpsSatellite* out, int maxOut) const;
