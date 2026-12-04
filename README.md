@@ -80,9 +80,10 @@ vectors that ESP-IDF would otherwise supply. They do not touch timekeeping.
 Off by default. With `CFG_PTP_DOMAIN` set to a domain number, the clock is also a PTP
 grandmaster in that domain: IEEE 1588 over UDP/IPv4, two-step, end-to-end delay. It has
 been checked against `ptp4l` with [`test/ptp_sim.c`](test/ptp_sim.c), which runs the same
-message code on a Linux interface. In a first short run on the board, a `ptp4l` client with
-hardware timestamps read it with about 10 ns of scatter and within 15 ns of what the same
-host measured over NTP, once the asymmetry below was set.
+message code on a Linux interface. In a first short run on the board, two `ptp4l` clients
+with hardware timestamps each read it with 10 to 15 ns of scatter. Their means were about 20
+and 45 ns from what the same hosts measured over NTP, in opposite directions, with only the
+asymmetry below set and nothing calibrated for either path.
 
 - Every second it sends a Sync, and a Follow_Up carrying the measured time that Sync left.
   A Sync whose departure could not be measured gets no Follow_Up. Every two seconds it
