@@ -59,6 +59,9 @@
 #define TIMG0_WDTCONFIG0 REG(0x3FF5F048)
 #define TIMG0_WDTWPROTECT REG(0x3FF5F064)
 #define WDT_WKEY 0x50D83AA1u
+#define RTC_OPTIONS0 REG(0x3FF48000)
+#define RTC_SW_SYS_RST BIT(31)
+#define RNG_DATA REG(0x3FF75144)
 
 /* UART: receive through the register address, transmit through the AHB one */
 #define UART0_BASE 0x3FF40000

@@ -18,11 +18,13 @@ SECTIONS
 
   .iram0.text :
   {
+    _text_start = .;
     KEEP(*(.vectors))
     . = ALIGN(4);
     KEEP(*(.entry))
     *(.literal .literal.* .text .text.*)
     . = ALIGN(4);
+    _text_end = .;
   } > iram
 
   .dram0.data :

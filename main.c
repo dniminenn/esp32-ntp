@@ -13,6 +13,7 @@
 #include "store.h"
 #include "flash.h"
 #include "tcxo.h"
+#include "update.h"
 #include "w5.h"
 #include <string.h>
 
@@ -381,6 +382,12 @@ static int stats_text2(char* buf, int max) {
   ob_kv(&o, "store_saves", ss->saves);
   ob_kv(&o, "store_errors", ss->errors);
   ob_kv(&o, "flash_id", fl_id());
+#ifdef CFG_UPDATE_KEY
+  const struct upd_stats* us = upd_get_stats();
+  ob_kv(&o, "upd_slot", us->slot);
+  ob_kv(&o, "upd_pending", us->pending);
+  ob_kv(&o, "upd_phase", us->phase);
+#endif
 #if CFG_PTP_DOMAIN >= 0
   ob_kv(&o, "ptp_domain", CFG_PTP_DOMAIN);
   ob_kv(&o, "ptp_sync", pst.sync);
@@ -395,7 +402,8 @@ static int stats_text2(char* buf, int max) {
 }
 
 #if DEBUG_PORT
-/* "s" and "t": the two pages of statistics. Built with DEBUG_CMDS only:
+/* "s" and "t": the two pages of statistics. "U...": a new image, with
+ * CFG_UPDATE_KEY (update.h). Built with DEBUG_CMDS only:
  * "z" zero them, "c <rx_ns> <tx_ns>" set the calibration until the next
  * reset, "m <0|1>" measured or predicted transmit times, "d" the send log,
  * "b" the same after a burst of sends, "h <s>" ignore GPS pulses for s
@@ -412,6 +420,16 @@ static void debug(const struct udp_in* u) {
   char cmd = u->plen ? s[0] : 's';
   memcpy(pmac, u->src_mac, 6);
   memcpy(pip, u->src_ip, 4);
+#ifdef CFG_UPDATE_KEY
+  if (cmd == 'U') {
+    upd_stir(net_cap(), ccount());
+    int n = upd_cmd(u->payload, u->plen, text, sizeof text);
+    int len = build_udp(txb, mac, ip, pmac, pip, DEBUG_PORT, pport, (const uint8_t*)text, n);
+    udp_finish(txb);
+    tx_plain(txb, len, &r);
+    return;
+  }
+#endif
 #if DEBUG_CMDS
   if (cmd == 'h') {
     int32_t a;
@@ -653,6 +671,12 @@ void bare_main(void) {
   hw_tcxo_begin();
   tcxo_init();
   store_init();
+#ifdef CFG_UPDATE_KEY
+  extern const uint32_t _text_start[], _text_end[];
+  upd_stir(hw_rng(), ccount());
+  upd_init(CFG_UPDATE_KEY, store_get_stats()->ready, _text_start, (uint32_t)_text_start,
+           (uint32_t)((const uint8_t*)_text_end - (const uint8_t*)_text_start));
+#endif
   rtc_init();
 #if CFG_PTP_DOMAIN >= 0
   ptp_port_init(&ptp, mac, CFG_PTP_DOMAIN);
@@ -685,6 +709,10 @@ void bare_main(void) {
     if (tcxo_pending()) tcxo_event(tcxo_take());
     rtc_step();
     store_step(now);
+#ifdef CFG_UPDATE_KEY
+    upd_step(now, TICK_HZ / 5000);
+    if (upd_get_stats()->reset_due) hw_reset();
+#endif
 #if CFG_DISPLAY
     disp_step(now, now + cc2cap);
 #endif
@@ -699,6 +727,10 @@ void bare_main(void) {
       discipline_second();
       rtc_second();
       store_second();
+#ifdef CFG_UPDATE_KEY
+      upd_stir(hw_rng(), now);
+      upd_second();
+#endif
       net_second();
 #if CFG_PTP_DOMAIN >= 0
       ptp_second();

@@ -39,6 +39,13 @@ void wdt_feed(void) {
   RTC_WDTWPROTECT = 0;
 }
 
+void hw_reset(void) {
+  RTC_OPTIONS0 |= RTC_SW_SYS_RST;
+  for (;;) {}
+}
+
+uint32_t hw_rng(void) { return RNG_DATA; }
+
 void delay_us(uint32_t us) {
   uint32_t t0 = ccount(), n = us * (TICK_HZ / 1000000u);
   while ((uint32_t)(ccount() - t0) < n) {}

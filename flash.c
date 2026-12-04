@@ -5,7 +5,8 @@
 #define F SPI1_BASE
 #define APP_ADDR 0x10000u
 
-static uint32_t win_lo, win_hi, chip_id;
+static uint32_t win_lo[FL_WINDOWS], win_hi[FL_WINDOWS], chip_id;
+static int ready;
 
 /* One transaction: command byte, optional 24-bit address, then data out or in
  * through the data buffer. Register use follows ESP-IDF's spi_flash_ll.h. */
@@ -43,7 +44,15 @@ void fl_read(uint32_t addr, uint8_t* buf, uint32_t n) {
 }
 
 static int writable(uint32_t addr, uint32_t n) {
-  return win_hi && addr >= win_lo && n <= win_hi - win_lo && addr <= win_hi - n;
+  for (int i = 0; i < FL_WINDOWS; i++)
+    if (win_hi[i] && addr >= win_lo[i] && n <= win_hi[i] - win_lo[i] && addr <= win_hi[i] - n) return 1;
+  return 0;
+}
+
+void fl_window(int i, uint32_t base, uint32_t size) {
+  if (i < 0 || i >= FL_WINDOWS || !ready) return;
+  win_lo[i] = base;
+  win_hi[i] = size ? base + size : 0;
 }
 
 void fl_erase_sector(uint32_t addr) {
@@ -65,7 +74,8 @@ void fl_program(uint32_t addr, const uint8_t* buf, uint32_t n) {
 }
 
 int fl_init(uint32_t base, uint32_t size) {
-  win_lo = win_hi = 0;
+  ready = 0;
+  for (int i = 0; i < FL_WINDOWS; i++) win_lo[i] = win_hi[i] = 0;
   /* 20 MHz: slow enough for the plain read command on any part */
   SPI_SLAVE(F) = 0;
   SPI_CTRL2(F) = 1u << 4;
@@ -79,7 +89,7 @@ int fl_init(uint32_t base, uint32_t size) {
   if (magic[0] != 0xE9) return 0;
   /* busy, or block protection set: leave it alone */
   if (status() & 0x1D) return 0;
-  win_lo = base;
-  win_hi = base + size;
+  ready = 1;
+  fl_window(0, base, size);
   return 1;
 }

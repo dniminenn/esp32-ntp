@@ -6,6 +6,9 @@
 
 void hw_init(void);
 void wdt_feed(void);
+/* Restarts the whole chip, through the bootloader. */
+void hw_reset(void);
+uint32_t hw_rng(void);
 void delay_us(uint32_t us);
 
 /* console (UART0, transmit only, never blocks: output is dropped when full) */

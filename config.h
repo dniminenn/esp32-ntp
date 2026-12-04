@@ -12,6 +12,8 @@
 #ifndef CFG_MAC
 #define CFG_MAC {0x02, 0x00, 0x00, 0x00, 0x00, 0x01}
 #endif
+/* CFG_UPDATE_KEY, 64 hex digits kept in config.local.h, lets a new image be
+ * sent over the network by whoever holds it. Left out, there is no such door. */
 /* PTP grandmaster: the domain to announce in, or -1 for no PTP. A grandmaster
  * locked to GPS wins the election in any domain it joins. */
 #ifndef CFG_PTP_DOMAIN

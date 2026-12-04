@@ -1,4 +1,7 @@
 /build/
+/boot/build/
+/boot/sdkconfig
+/boot/sdkconfig.old
 
 # this board's own address and MAC
 /config.local.h
