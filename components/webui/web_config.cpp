@@ -338,5 +338,6 @@ void WebServer::handleConfigPost(char* body) {
     "<p>If the address or interface changed, the device will come back somewhere else.</p>");
   ESP_LOGW(TAG, "settings saved over the management UI, restarting");
   vTaskDelay(pdMS_TO_TICKS(300));
+  disconnectBeforeRestart();
   esp_restart();
 }

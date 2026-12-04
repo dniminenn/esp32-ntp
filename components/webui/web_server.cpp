@@ -59,7 +59,8 @@ WebServer::WebServer() : sock(-1), port(0), gps(nullptr), ntp(nullptr),
                        eth(nullptr), wifi(nullptr), useWifi(false),
                        listening(false), disconnecting(false), startupLogged(false),
                        listen_sock(-1), client_sock(-1),
-                       reqLen(0), hdrEnd(-1), contentLen(0), reqStartUs(0) {}
+                       reqLen(0), hdrEnd(-1), contentLen(0), reqStartUs(0),
+                       drainDeadlineUs(0) {}
 
 esp_err_t WebServer::begin(int port_, GpsDiscipline* gps_, NtpServer* ntp_, W5500Eth* eth_, WifiSta* wifi_) {
   port = port_;
@@ -182,8 +183,17 @@ void WebServer::loop() {
     if (status == W5K_SOCK_CLOSED) {
       disconnecting = false;
       listening = false;
+      drainDeadlineUs = 0;
       tryStartListener();
     } else if (status == W5K_SOCK_ESTABLISHED || status == W5K_SOCK_CLOSE_WAIT) {
+      if (drainDeadlineUs != 0) {
+        // DISCON before the last chunk's SENDOK drops that chunk at the FIN.
+        int done = w5k_tcp_send_complete((uint8_t)sock);
+        if (done == 0 && esp_timer_get_time() < drainDeadlineUs) return;
+        if (done <= 0)
+          ESP_LOGW(TAG, "TCP response did not finish before disconnect (%d)", done);
+        drainDeadlineUs = 0;
+      }
       w5k_tcp_disconnect((uint8_t)sock);
     }
     return;
@@ -224,18 +234,17 @@ void WebServer::closeConn() {
     if (client_sock >= 0) close(client_sock);
     client_sock = -1;
   } else {
-    // The last w5k_tcp_send() only stages a chunk. Wait for its SENDOK before
-    // DISCON, or the tail of a large settings page is lost at the TCP FIN.
-    const int64_t deadline = esp_timer_get_time() + 2000000;
-    int complete;
-    while ((complete = w5k_tcp_send_complete((uint8_t)sock)) == 0 &&
-           esp_timer_get_time() < deadline) vTaskDelay(1);
-    if (complete <= 0)
-      ESP_LOGW(TAG, "TCP response did not finish before disconnect (%d)", complete);
-    w5k_tcp_disconnect((uint8_t)sock);
+    // loop() issues DISCON once the last chunk is out. Never wait for it
+    // here: this runs in the task that serves NTP.
+    drainDeadlineUs = esp_timer_get_time() + 2000000;
     disconnecting = true;
   }
   resetRequest();
+}
+
+// A restart never returns to loop(), so its caller sends the FIN itself.
+void WebServer::disconnectBeforeRestart() {
+  if (!useWifi && sock >= 0) w5k_tcp_disconnect((uint8_t)sock);
 }
 
 void WebServer::sendAll(const char* data, int len) {
@@ -426,6 +435,7 @@ void WebServer::handleConnection() {
     sendStatus("200 OK", "text/plain",
                "Settings erased. Rebooting into build-time defaults.");
     vTaskDelay(pdMS_TO_TICKS(250));
+    disconnectBeforeRestart();
     esp_restart();
     return;
   }
