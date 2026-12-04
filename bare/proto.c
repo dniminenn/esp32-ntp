@@ -169,7 +169,8 @@ int ntp_request_ok(const uint8_t* req, int len) {
 }
 
 int ntp_reply(uint8_t rsp[48], const uint8_t* req, const struct ntp_peer* p,
-              int locked, uint32_t t2s, uint32_t t2f, uint32_t ref_sec) {
+              int locked, uint32_t t2s, uint32_t t2f, uint32_t ref_sec,
+              uint32_t root_disp) {
   memset(rsp, 0, 48);
   int vn = (req[0] >> 3) & 7;
   if (vn < 3) vn = 3;
@@ -178,7 +179,7 @@ int ntp_reply(uint8_t rsp[48], const uint8_t* req, const struct ntp_peer* p,
   rsp[1] = locked ? 1 : 16;
   rsp[2] = req[2];
   rsp[3] = 0xE7; /* 2^-25 s: the capture counter resolves 12.5 ns */
-  put32(rsp + 8, 1); /* root dispersion: one unit, 15 us */
+  put32(rsp + 8, root_disp); /* units of 2^-16 s */
   if (locked) {
     rsp[12] = 'G'; rsp[13] = 'P'; rsp[14] = 'S';
     put32(rsp + 16, ref_sec);

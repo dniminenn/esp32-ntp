@@ -47,7 +47,8 @@ int ntp_request_ok(const uint8_t* req, int len);
  * which case the transmit field already holds the previous measured stamp;
  * returns 0 for basic mode, where the caller writes the transmit field. */
 int ntp_reply(uint8_t rsp[48], const uint8_t* req, const struct ntp_peer* p,
-              int locked, uint32_t t2s, uint32_t t2f, uint32_t ref_sec);
+              int locked, uint32_t t2s, uint32_t t2f, uint32_t ref_sec,
+              uint32_t root_disp);
 /* The response left at t3: advance the peer's interleaved chain. */
 void ntp_sent(struct ntp_peer* p, const uint8_t rsp[48], uint32_t t3s,
               uint32_t t3f);

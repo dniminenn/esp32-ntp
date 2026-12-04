@@ -19,9 +19,19 @@ void clk_init(void);
 /* A pulse was captured at `cap`. `label` is the NTP second the receiver's last
  * sentence gives this pulse; pass have_label=0 if no fresh sentence arrived. */
 void clk_pulse(uint32_t cap, int have_label, uint32_t label);
-/* The fit can no longer be trusted (no pulse for too long). */
-void clk_expire(void);
+/* Once a second, with the current capture tick. Without a fresh pulse the
+ * served time coasts: at `hold_rate_q16` ticks per second (Q16) if nonzero,
+ * else at the last fitted rate. */
+void clk_second(uint32_t now_cap, int64_t hold_rate_q16);
+/* Stop serving: the coasting time can no longer be trusted. */
+void clk_unlock(void);
 int clk_valid(void);
+/* The pulse fit is running on a full window (rate good enough to learn from). */
+int clk_fit_full(void);
+int64_t clk_fit_rate_q16(void);
+int clk_coasting(void);
+/* Seconds served since the last pulse-disciplined one. */
+uint32_t clk_coast_s(void);
 /* NTP time of capture tick `cap` plus `extra_q16` ticks (Q16, signed).
  * Returns 0 when there is no valid fit. */
 int clk_ntp(uint32_t cap, int32_t extra_q16, uint32_t* sec, uint32_t* frac);

@@ -4,6 +4,7 @@
 #include "config.h"
 #include "nmea.h"
 #include "proto.h"
+#include "tcxo.h"
 #include <assert.h>
 #include <math.h>
 #include <stdio.h>
@@ -110,6 +111,94 @@ static void test_clock(void) {
   assert(s == sec + 19 && f > 0x7FFFF000u && f < 0x80001000u);
 }
 
+static long double true_ns(long double tick, long double t0, long double rate, uint32_t sec0) {
+  (void)sec0;
+  return (tick - t0) / rate * 1e9L;
+}
+
+static double model_err_ns(long double tick, long double t0, long double rate, uint32_t sec0) {
+  uint32_t s, f;
+  assert(clk_ntp((uint32_t)(uint64_t)floorl(tick), (int32_t)((tick - floorl(tick)) * 65536), &s, &f));
+  long double got = ((long double)(int32_t)(s - sec0) + f / 4294967296.0L) * 1e9L;
+  return (double)(got - true_ns(tick, t0, rate, sec0));
+}
+
+static void test_coast(void) {
+  clk_init();
+  long double rate = TICK_HZ * (1.0L - 20.85e-6L), t0 = 5000000.0L, tick = t0;
+  int64_t rate_q16 = (int64_t)(rate * 65536.0L);
+  uint32_t sec0 = 3900000000u;
+  int k = 0;
+  for (; k < 60; k++, tick += rate) {
+    clk_pulse((uint32_t)(uint64_t)floorl(tick), 1, sec0 + k);
+    clk_second((uint32_t)(uint64_t)(tick + rate * 0.3L), rate_q16);
+  }
+  assert(clk_valid() && clk_fit_full() && !clk_coasting());
+  /* pulses stop: an hour on a perfect holdover rate stays within the fit's error */
+  for (int i = 0; i < 3600; i++, k++, tick += rate)
+    clk_second((uint32_t)(uint64_t)(tick + rate * 0.3L), rate_q16);
+  assert(clk_valid() && clk_coasting() && clk_coast_s() >= 3599 && clk_coast_s() <= 3601);
+  double e = model_err_ns(tick + rate * 0.41L, t0, rate, sec0);
+  printf("coast 1 h on a true rate: %.2f ns\n", e);
+  assert(fabs(e) < 2.0);
+  /* a holdover rate 0.1 ppm off moves it 100 ns a second */
+  for (int i = 0; i < 100; i++, k++, tick += rate)
+    clk_second((uint32_t)(uint64_t)(tick + rate * 0.3L), rate_q16 + (int64_t)(0.1e-6 * 80e6 * 65536));
+  double e2 = model_err_ns(tick + rate * 0.41L, t0, rate, sec0);
+  printf("then 100 s at +0.1 ppm: %.1f ns\n", e2 - e);
+  assert(fabs(fabs(e2 - e) - 10000.0) < 250.0);
+  /* pulses return: the fit takes over again and the error is gone */
+  for (int i = 0; i < 12; i++, k++, tick += rate) {
+    clk_pulse((uint32_t)(uint64_t)floorl(tick), 1, sec0 + k);
+    clk_second((uint32_t)(uint64_t)(tick + rate * 0.3L), rate_q16);
+  }
+  assert(clk_valid() && !clk_coasting() && clk_coast_s() == 0);
+  e = model_err_ns(tick - rate * 0.5L, t0, rate, sec0);
+  assert(fabs(e) < 1.0);
+  /* a single missing pulse does not disturb served time */
+  tick += rate; k++;
+  clk_second((uint32_t)(uint64_t)(tick + rate * 0.3L), rate_q16);
+  e = model_err_ns(tick + rate * 0.35L, t0, rate, sec0);
+  assert(fabs(e) < 1.0);
+  clk_unlock();
+  assert(!clk_valid());
+}
+
+static void test_tcxo(void) {
+  tcxo_init();
+  long double rate = TICK_HZ * (1.0L - 20.85e-6L);
+  long double et = 1.5e-6L; /* TCXO fast by 1.5 ppm */
+  long double period = 256.0L / (32768.0L * (1.0L + et)) * rate;
+  long double ev = 12345.0L, now = 0;
+  int64_t fit_q16 = (int64_t)(rate * 65536.0L);
+  for (int sec = 0; sec < 200; sec++) {
+    now += rate;
+    int n = 0;
+    for (; ev < now; ev += period, n++)
+      if (n % 3 != 1) tcxo_event((uint32_t)(uint64_t)floorl(ev)); /* the loop misses some */
+    tcxo_second(sec >= 20 ? fit_q16 : 0, 1, 100);
+  }
+  const struct tcxo_stats* t = tcxo_get_stats();
+  printf("tcxo err %d ppt (want 1500000), resid %d, xtal %d ppt\n", t->err_ppt, t->resid_ppt, t->xtal_ppt);
+  assert(t->ratio_valid && t->hold_ok && t->from_bin && t->bad_spacing == 0);
+  assert(abs(t->err_ppt - 1500000) < 3000);
+  assert(llabs(tcxo_hold_rate_q16() - fit_q16) < 80 * 65536 / 1000); /* 1 ppb */
+  assert(tcxo_get_table()->global_n == 180 && tcxo_get_table()->bin_n[130] == 180);
+  /* a different divisor is refused, not mistaken for a frequency */
+  uint32_t c = 777;
+  for (int i = 0; i < 10; i++) { tcxo_event(c); c += 1245117; }
+  assert(tcxo_get_stats()->bad_spacing > 0 && !tcxo_get_stats()->ratio_valid);
+}
+
+static void test_civil(void) {
+  int y, mo, d, h, mi, sc, wd;
+  uint32_t t = civil_to_ntp(2026, 12, 4, 3, 21, 9);
+  ntp_to_civil(t, &y, &mo, &d, &h, &mi, &sc, &wd);
+  assert(y == 2026 && mo == 12 && d == 4 && h == 3 && mi == 21 && sc == 9 && wd == 5);
+  ntp_to_civil(civil_to_ntp(2028, 2, 29, 23, 59, 59), &y, &mo, &d, &h, &mi, &sc, &wd);
+  assert(y == 2028 && mo == 2 && d == 29 && wd == 2);
+}
+
 static void test_nmea(void) {
   const char* s = "$GNRMC,123519.00,A,4807.038,N,01131.000,E,022.4,084.4,230394,003.1,W*";
   uint8_t x = 0;
@@ -167,7 +256,7 @@ static void test_proto(void) {
   /* first exchange is basic */
   struct ntp_peer* p = ntp_peer_for(pip);
   uint8_t rsp[48];
-  assert(ntp_reply(rsp, req, p, 1, 1000, 0x1111, 999) == 0);
+  assert(ntp_reply(rsp, req, p, 1, 1000, 0x1111, 999, 1) == 0);
   assert(memcmp(rsp + 24, req + 40, 8) == 0);
   assert((rsp[0] >> 6) == 0 && rsp[1] == 1 && (rsp[0] & 7) == 4);
   put32(rsp + 40, 1000); put32(rsp + 44, 0x2222);
@@ -178,17 +267,17 @@ static void test_proto(void) {
   for (int i = 32; i < 40; i++) req2[i] = (uint8_t)i;
   for (int i = 40; i < 48; i++) req2[i] = (uint8_t)(i * 3);
   uint8_t rsp2[48];
-  assert(ntp_reply(rsp2, req2, p, 1, 1001, 0x4444, 1000) == 1);
+  assert(ntp_reply(rsp2, req2, p, 1, 1001, 0x4444, 1000, 1) == 1);
   assert(memcmp(rsp2 + 24, req2 + 32, 8) == 0);
   uint8_t want[8];
   put32(want, 1000); put32(want + 4, 0x3333);
   assert(memcmp(rsp2 + 40, want, 8) == 0);
   /* a stale origin falls back to basic */
   req2[24] ^= 1;
-  assert(ntp_reply(rsp2, req2, p, 1, 1001, 0x4444, 1000) == 0);
+  assert(ntp_reply(rsp2, req2, p, 1, 1001, 0x4444, 1000, 1) == 0);
   /* unlocked: alarm bits, never interleaved */
   req2[24] ^= 1;
-  assert(ntp_reply(rsp2, req2, p, 0, 0, 0, 0) == 0 && (rsp2[0] >> 6) == 3);
+  assert(ntp_reply(rsp2, req2, p, 0, 0, 0, 0, 65536) == 0 && (rsp2[0] >> 6) == 3);
 
   /* ARP request for us, reply goes back to the asker */
   memset(f, 0, 60);
@@ -209,6 +298,9 @@ int main(void) {
   setvbuf(stdout, NULL, _IONBF, 0);
   test_math();
   test_clock();
+  test_coast();
+  test_tcxo();
+  test_civil();
   test_nmea();
   test_proto();
   puts("host tests passed");

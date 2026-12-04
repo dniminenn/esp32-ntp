@@ -14,11 +14,15 @@
 #define PIN_W5_INT 34
 #define PIN_PPS 19
 #define PIN_GPS_RX 16
+#define PIN_RTC_SDA 21
+#define PIN_RTC_SCL 22
+#define PIN_RTC_32K 27
 #define GPS_BAUD 9600
 
 /* capture channels on MCPWM0 */
 #define CAP_PPS 0
 #define CAP_NET 1
+#define CAP_TCXO 2
 
 #define TICK_HZ 80000000u /* nominal capture and CPU rate */
 
@@ -28,7 +32,9 @@
 #define CAL_TX_NS 200
 
 #define FIT_N 32          /* pulses in the clock fit */
-#define HOLDOVER_S 20     /* serve this long without a pulse */
 #define FIRE_LEAD 12000   /* ticks from planning a transmit to firing it */
 #define FIRE_CS_AFTER 240 /* ticks from firing to releasing chip select */
-#define DEBUG_PORT 9123   /* UDP: statistics and calibration, 0 to leave out */
+#define DEBUG_PORT 9123   /* UDP: statistics, 0 to leave out */
+#ifndef DEBUG_CMDS
+#define DEBUG_CMDS 0      /* 1 adds commands that change the running clock */
+#endif

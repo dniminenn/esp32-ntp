@@ -3,10 +3,12 @@
 // interrupt edge; the loop only decides which edge belongs to which frame.
 #include "clock.h"
 #include "config.h"
+#include "ds3231.h"
 #include "hw.h"
 #include "lib.h"
 #include "nmea.h"
 #include "proto.h"
+#include "tcxo.h"
 #include "w5.h"
 #include <string.h>
 
@@ -32,6 +34,9 @@ static int armed;
 static int k_valid, k_out_run;
 static int32_t k_q8;
 static uint32_t cc2cap;
+static int holdover;        /* serving without GPS */
+static uint32_t pps_ignore_s; /* test: pretend the pulses stopped */
+static int64_t disp_ns = 1000000000; /* how wrong the served time may be */
 static int32_t cal_rx_ns, cal_tx_ns, cal_rx_q16, cal_tx_q16;
 
 #define ERR_BINS 17
@@ -158,7 +163,7 @@ static void ntp(const struct udp_in* u, int timed, uint32_t cap) {
   if (!ntp_request_ok(u->payload, u->plen)) { st.bad++; return; }
   struct ntp_peer* p = ntp_peer_for(u->src_ip);
   if (!clk_valid()) {
-    ntp_reply(rsp, u->payload, p, 0, 0, 0, 0);
+    ntp_reply(rsp, u->payload, p, 0, 0, 0, 0, 65536);
     int len = build_udp(txb, mac, ip, u->src_mac, u->src_ip, 123, u->sport, rsp, 48);
     udp_finish(txb);
     tx_plain(txb, len, &r);
@@ -169,7 +174,8 @@ static void ntp(const struct udp_in* u, int timed, uint32_t cap) {
   if (!timed || !k_valid) { st.untimed++; return; }
   uint32_t t2s, t2f, t3s = 0, t3f = 0;
   clk_ntp(cap, -cal_rx_q16, &t2s, &t2f);
-  int il = ntp_reply(rsp, u->payload, p, 1, t2s, t2f, clk_last_sec());
+  uint32_t disp = (uint32_t)((disp_ns * 65536 + 500000000) / 1000000000);
+  int il = ntp_reply(rsp, u->payload, p, 1, t2s, t2f, clk_last_sec(), disp ? disp : 1);
   uint32_t lead = FIRE_LEAD;
   int try;
   for (try = 0; try < 3; try++, lead *= 2) {
@@ -258,10 +264,43 @@ static int stats_text(char* buf, int max) {
   return (int)(o.p - buf);
 }
 
+static int stats_text2(char* buf, int max) {
+  struct ob o = {buf, buf + max};
+  const struct tcxo_stats* t = tcxo_get_stats();
+  const struct tcxo_table* tb = tcxo_get_table();
+  const struct rtc_stats* r = rtc_get_stats();
+  int bins = 0;
+  for (int i = 0; i < TCXO_BINS; i++) bins += tb->bin_n[i] >= 32;
+  ob_kv(&o, "locked", clk_valid());
+  ob_kv(&o, "holdover", holdover);
+  ob_kv(&o, "coast_s", clk_coast_s());
+  ob_kv(&o, "pps_ignore_s", pps_ignore_s);
+  ob_kv(&o, "root_disp_us", disp_ns / 1000);
+  ob_kv(&o, "tcxo_valid", t->ratio_valid);
+  ob_kv(&o, "tcxo_hold_ok", t->hold_ok);
+  ob_kv(&o, "tcxo_from_bin", t->from_bin);
+  ob_kv(&o, "tcxo_xtal_ppt", t->xtal_ppt);
+  ob_kv(&o, "tcxo_err_ppt", t->err_ppt);
+  ob_kv(&o, "tcxo_resid_ppt", t->resid_ppt);
+  ob_kv(&o, "tcxo_samples", tb->global_n);
+  ob_kv(&o, "tcxo_global_ppt", tb->global_ppt);
+  ob_kv(&o, "tcxo_bins", bins);
+  ob_kv(&o, "tcxo_bad_spacing", t->bad_spacing);
+  ob_kv(&o, "rtc_present", r->present);
+  ob_kv(&o, "rtc_temp_fresh", r->temp_fresh);
+  ob_kv(&o, "rtc_temp_mc", (int64_t)r->temp_q4 * 250);
+  ob_kv(&o, "rtc_offset_s", r->offset_s);
+  ob_kv(&o, "rtc_writes", r->writes);
+  ob_kv(&o, "rtc_errors", r->errors);
+  return (int)(o.p - buf);
+}
+
 #if DEBUG_PORT
-/* "s" statistics, "z" the same after zeroing them, "c <rx_ns> <tx_ns>" set
- * the calibration until the next reset, "m <0|1>" measured or predicted
- * transmit times, "d" the send log, "b" the same after a burst of sends. */
+/* "s" and "t": the two pages of statistics. Built with DEBUG_CMDS only:
+ * "z" zero them, "c <rx_ns> <tx_ns>" set the calibration until the next
+ * reset, "m <0|1>" measured or predicted transmit times, "d" the send log,
+ * "b" the same after a burst of sends, "h <s>" ignore GPS pulses for s
+ * seconds. */
 static void debug(const struct udp_in* u) {
   static char text[1400];
   struct txr r;
@@ -273,6 +312,11 @@ static void debug(const struct udp_in* u) {
   char cmd = u->plen ? s[0] : 's';
   memcpy(pmac, u->src_mac, 6);
   memcpy(pip, u->src_ip, 4);
+#if DEBUG_CMDS
+  if (cmd == 'h') {
+    int32_t a;
+    if (parse_int(s + 1, e, &a) && a >= 0 && a <= 86400) pps_ignore_s = (uint32_t)a;
+  }
   if (cmd == 'm') {
     int32_t a;
     if (parse_int(s + 1, e, &a)) use_pred = a != 0;
@@ -306,7 +350,10 @@ static void debug(const struct udp_in* u) {
       cal_set(a, b);
   }
   if (u->plen >= 1 && s[0] == 'z') stats_reset();
-  int n = stats_text(text, sizeof text);
+#else
+  (void)e;
+#endif
+  int n = cmd == 't' ? stats_text2(text, sizeof text) : stats_text(text, sizeof text);
   int len = build_udp(txb, mac, ip, pmac, pip, DEBUG_PORT, pport,
                       (const uint8_t*)text, n);
   udp_finish(txb);
@@ -430,6 +477,38 @@ static void status_line(void) {
   con_puts(line);
 }
 
+/* Holdover rules, as the ESP-IDF firmware has them: with a learned TCXO up to
+ * 72 h, on the bare crystal one hour, and never past 10 ms of predicted error. */
+static void discipline_second(void) {
+  const struct rtc_stats* r = rtc_get_stats();
+  const struct tcxo_stats* t = tcxo_get_stats();
+  tcxo_second(clk_fit_full() && !clk_coasting() ? clk_fit_rate_q16() : 0,
+              r->temp_fresh, r->temp_q4);
+  int64_t hold = tcxo_hold_rate_q16();
+  clk_second(ccount() + cc2cap, hold);
+  if (!clk_valid()) { holdover = 0; disp_ns = 1000000000; return; }
+  int64_t since = clk_coast_s();
+  int64_t base = (int64_t)clk_get_stats()->resid_rms_q8 * 25 / 512 + 16000;
+  if (since < 3) {
+    holdover = 0;
+    disp_ns = base;
+    return;
+  }
+  holdover = 1;
+  int64_t grow_ps, limit;
+  if (hold) {
+    int64_t floor_ppt = t->from_bin ? 50000 : 500000;
+    grow_ps = (t->resid_ppt > floor_ppt ? t->resid_ppt : floor_ppt) * since;
+    limit = 72 * 3600;
+  } else {
+    /* 0.5 ppm per hour of drift, the fit lagging it by half its window */
+    grow_ps = 139 * (FIT_N / 2) * since + 69 * since * since;
+    limit = 3600;
+  }
+  disp_ns = base + grow_ps / 1000;
+  if (since > limit || disp_ns > 10000000) clk_unlock();
+}
+
 static void net_second(void) {
   if (!net_ok) {
     k_valid = 0;
@@ -456,24 +535,35 @@ void bare_main(void) {
   spi_cycles = hw_spi_cycles();
   delay_us(50000);
   cc2cap_drift = hw_cc2cap() - cc2cap;
+  /* the software captures above used the channel the 32 kHz gets now */
+  hw_tcxo_begin();
+  tcxo_init();
+  rtc_init();
 
-  uint32_t t_feed = ccount(), t_sec = t_feed, t_pps = t_feed;
-  uint32_t rmc_sec = 0;
-  int rmc_fresh = 0, pps_alive = 0;
+  uint32_t t_feed = ccount(), t_sec = t_feed, t_mid = 0;
+  uint32_t rmc_sec = 0, mid_sec = 0;
+  int rmc_fresh = 0, mid_due = 0;
   for (;;) {
     uint32_t now = ccount();
     if ((uint32_t)(now - t_feed) > TICK_HZ / 8) { wdt_feed(); t_feed = now; }
 
+    if (pps_ignore_s && pps_pending()) pps_take();
     if (pps_pending()) {
+      uint32_t before = clk_get_stats()->pulses;
       /* the sentence before a pulse names the second that pulse ended */
       clk_pulse(pps_take(), rmc_fresh, rmc_sec + 1);
       rmc_fresh = 0;
-      t_pps = now;
-      pps_alive = 1;
-    } else if (pps_alive && (uint32_t)(now - t_pps) > HOLDOVER_S * TICK_HZ) {
-      clk_expire();
-      pps_alive = 0;
+      if (clk_get_stats()->pulses != before && clk_fit_full()) {
+        /* the RTC is set and checked against whole seconds of GPS time */
+        mid_sec = clk_last_sec();
+        rtc_pps(mid_sec);
+        t_mid = now + TICK_HZ / 2;
+        mid_due = 1;
+      }
     }
+    if (mid_due && (int32_t)(now - t_mid) >= 0) { mid_due = 0; rtc_mid(mid_sec); }
+    if (tcxo_pending()) tcxo_event(tcxo_take());
+    rtc_step();
 
     for (int c; (c = gps_getc()) >= 0;)
       if (nmea_feed((char)c, &rmc_sec)) rmc_fresh = 1;
@@ -481,6 +571,9 @@ void bare_main(void) {
     if ((uint32_t)(now - t_sec) >= TICK_HZ) {
       t_sec += TICK_HZ;
       st.up++;
+      if (pps_ignore_s) pps_ignore_s--;
+      discipline_second();
+      rtc_second();
       net_second();
       if (st.up % 10 == 0) status_line();
     }

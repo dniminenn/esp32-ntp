@@ -6,13 +6,13 @@ PORT ?= /dev/ttyUSB0
 VERSION ?= $(shell git describe --always --dirty 2>/dev/null || echo unknown)
 
 B := build
-SRC_C := main.c hw.c w5.c clock.c proto.c nmea.c lib.c
+SRC_C := main.c hw.c w5.c clock.c tcxo.c ds3231.c proto.c nmea.c lib.c
 SRC_S := vectors.S start.S fire.S
 OBJ := $(SRC_C:%.c=$(B)/%.o) $(SRC_S:%.S=$(B)/%.o)
 
 CFLAGS := -std=gnu11 -O2 -g -ffreestanding -mtext-section-literals \
   -ffunction-sections -fdata-sections -fno-tree-loop-distribute-patterns \
-  -Wall -Wextra -Werror -DVERSION='"$(VERSION)"'
+  -Wall -Wextra -Werror -DVERSION='"$(VERSION)"' $(EXTRA)
 
 all: $(B)/bare.bin
 
@@ -37,7 +37,7 @@ flash: $(B)/bare.bin
 
 test: | $(B)
 	$(CC) -std=gnu11 -O2 -Wall -Wextra -I. -o $(B)/host_test \
-	  test/host_test.c clock.c proto.c nmea.c -lm
+	  test/host_test.c clock.c tcxo.c proto.c nmea.c -lm
 	$(B)/host_test
 
 $(B):

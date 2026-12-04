@@ -55,10 +55,30 @@ static int parse_rmc(const char* s, int len, uint32_t* ntp_sec) {
   if (!two(f[9], &dd) || !two(f[9] + 2, &mo) || !two(f[9] + 4, &yy)) return 0;
   if (hh > 23 || mi > 59 || ss > 60 || mo < 1 || mo > 12 || dd < 1 || dd > 31) return 0;
   int year = yy >= 70 ? 1900 + yy : 2000 + yy;
-  uint32_t unix_s = (uint32_t)days_from_civil(year, mo, dd) * 86400u +
-                    (uint32_t)(hh * 3600 + mi * 60 + ss);
-  *ntp_sec = unix_s + 2208988800u;
+  *ntp_sec = civil_to_ntp(year, mo, dd, hh, mi, ss);
   return 1;
+}
+
+uint32_t civil_to_ntp(int y, int mo, int d, int h, int mi, int s) {
+  return (uint32_t)days_from_civil(y, mo, d) * 86400u +
+         (uint32_t)(h * 3600 + mi * 60 + s) + 2208988800u;
+}
+
+void ntp_to_civil(uint32_t ntp, int* y, int* mo, int* d, int* h, int* mi,
+                  int* s, int* wd) {
+  uint32_t u = ntp - 2208988800u;
+  uint32_t days = u / 86400u, rem = u % 86400u;
+  *h = (int)(rem / 3600); *mi = (int)(rem % 3600 / 60); *s = (int)(rem % 60);
+  *wd = (int)((days + 4) % 7); /* 1970-01-01 was a Thursday; 0 is Sunday */
+  int z = (int)days + 719468;
+  int era = z / 146097;
+  int doe = z - era * 146097;
+  int yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+  int doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+  int mp = (5 * doy + 2) / 153;
+  *d = doy - (153 * mp + 2) / 5 + 1;
+  *mo = mp < 10 ? mp + 3 : mp - 9;
+  *y = yoe + era * 400 + (*mo <= 2);
 }
 
 int nmea_feed(char c, uint32_t* ntp_sec) {

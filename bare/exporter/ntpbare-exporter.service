@@ -1,0 +1,17 @@
+[Unit]
+Description=Prometheus exporter for the bare-metal ESP32 NTP clock
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+ExecStart=/usr/bin/python3 /usr/local/bin/ntpbare_exporter.py --clock 192.168.1.123:9123 --listen 127.0.0.1:9204
+DynamicUser=yes
+Restart=always
+RestartSec=5
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+
+[Install]
+WantedBy=multi-user.target

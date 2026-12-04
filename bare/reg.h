@@ -26,6 +26,8 @@
 #define GPIO_ENABLE1_W1TS REG(0x3FF44030)
 #define GPIO_IN REG(0x3FF4403C)
 #define GPIO_IN1 REG(0x3FF44040)
+#define GPIO_PIN(n) REG(0x3FF44088 + 4 * (n))
+#define GPIO_PIN_OPEN_DRAIN BIT(2)
 #define GPIO_FUNC_IN_SEL(sig) REG(0x3FF44130 + 4 * (sig))
 #define GPIO_FUNC_OUT_SEL(pin) REG(0x3FF44530 + 4 * (pin))
 #define IN_SEL_MATRIX BIT(7)

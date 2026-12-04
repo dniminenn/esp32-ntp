@@ -7,6 +7,9 @@ static uint32_t iomux(int pin) {
     case 16: return 0x4c;
     case 18: return 0x70;
     case 19: return 0x74;
+    case 21: return 0x7c;
+    case 22: return 0x80;
+    case 27: return 0x2c;
     case 23: return 0x8c;
     case 25: return 0x24;
     case 26: return 0x28;
@@ -100,6 +103,26 @@ uint32_t w5_fire_send(uint32_t x) {
   }
   w5_cs_high();
   return r;
+}
+
+void hw_tcxo_begin(void) {
+  /* open-drain output: needs the pull-up. Falling edges, every 256th: the
+   * register holds half the divisor. */
+  pin_in(PIN_RTC_32K, SIG_PWM0_CAP0_IN + CAP_TCXO, 1);
+  PWM0_CAP_CH_CFG(CAP_TCXO) = CAP_CFG_EN | CAP_CFG_NEG | (128u << 3);
+  PWM0_INT_CLR = PWM0_CAP_INT(CAP_TCXO);
+}
+
+void i2c_pins_init(void) {
+  static const int pins[2] = {PIN_RTC_SDA, PIN_RTC_SCL};
+  GPIO_OUT_W1TS = BIT(PIN_RTC_SDA) | BIT(PIN_RTC_SCL);
+  for (int i = 0; i < 2; i++) {
+    REG(IO_MUX_BASE + iomux(pins[i])) =
+        IO_MUX_SEL_GPIO | IO_MUX_FUN_IE | IO_MUX_FUN_PU | IO_MUX_DRV2;
+    GPIO_PIN(pins[i]) = GPIO_PIN_OPEN_DRAIN;
+    GPIO_FUNC_OUT_SEL(pins[i]) = SIG_GPIO_OUT | OUT_SEL_OEN;
+    GPIO_ENABLE_W1TS = BIT(pins[i]);
+  }
 }
 
 void w5_reset_pin(int level) {

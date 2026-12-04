@@ -27,6 +27,24 @@ static inline uint32_t pps_take(void) {
 static inline uint32_t net_cap(void) { return PWM0_CAP_CH(CAP_NET); }
 static inline int net_int_low(void) { return (GPIO_IN1 & BIT(PIN_W5_INT - 32)) == 0; }
 
+/* DS3231: its 32 kHz output on the third capture channel, and an open-drain
+ * I2C bus driven by hand */
+void hw_tcxo_begin(void);
+static inline int tcxo_pending(void) { return (PWM0_INT_RAW & PWM0_CAP_INT(CAP_TCXO)) != 0; }
+static inline uint32_t tcxo_take(void) {
+  uint32_t v = PWM0_CAP_CH(CAP_TCXO);
+  PWM0_INT_CLR = PWM0_CAP_INT(CAP_TCXO);
+  return v;
+}
+void i2c_pins_init(void);
+static inline void i2c_sda(int v) {
+  if (v) GPIO_OUT_W1TS = BIT(PIN_RTC_SDA); else GPIO_OUT_W1TC = BIT(PIN_RTC_SDA);
+}
+static inline void i2c_scl(int v) {
+  if (v) GPIO_OUT_W1TS = BIT(PIN_RTC_SCL); else GPIO_OUT_W1TC = BIT(PIN_RTC_SCL);
+}
+static inline int i2c_sda_in(void) { return (GPIO_IN >> PIN_RTC_SDA) & 1; }
+
 /* W5500 SPI: one chip-select cycle of `n` bytes, 3-byte header included.
  * `rx` may be 0. n <= 64. */
 void spi_xfer(const uint8_t* tx, uint8_t* rx, int n);
