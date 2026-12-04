@@ -1,5 +1,4 @@
-# Clean-clone build check for every supported target: catches IDF compatibility rot
-# before a contributor does. Pinned to the IDF version in dependencies.lock.
+# Host tests, and a clean-clone build with the compiler ESP-IDF 6.0 ships.
 name: build
 
 on:
@@ -8,14 +7,25 @@ on:
   pull_request:
 
 jobs:
-  build:
+  test:
     runs-on: ubuntu-latest
-    strategy:
-      matrix:
-        target: [esp32, esp32s3]
     steps:
       - uses: actions/checkout@v4
-      - uses: espressif/esp-idf-ci-action@v1
-        with:
-          esp_idf_version: v6.0.2
-          target: ${{ matrix.target }}
+      - run: make test
+
+  firmware:
+    runs-on: ubuntu-latest
+    env:
+      TOOLCHAIN: 15.2.0_20251204
+      TOOLCHAIN_SHA256: 3d50f5cd5f173acfd524e07c1cd69bc99585731a415ca2e5bce879997fe602b8
+    steps:
+      - uses: actions/checkout@v4
+      - name: Compiler and esptool
+        run: |
+          curl -sSfL -o "$RUNNER_TEMP/tc.tar.xz" \
+            "https://github.com/espressif/crosstool-NG/releases/download/esp-$TOOLCHAIN/xtensa-esp-elf-$TOOLCHAIN-x86_64-linux-gnu.tar.xz"
+          echo "$TOOLCHAIN_SHA256  $RUNNER_TEMP/tc.tar.xz" | sha256sum -c
+          tar -xJf "$RUNNER_TEMP/tc.tar.xz" -C "$RUNNER_TEMP"
+          echo "$RUNNER_TEMP/xtensa-esp-elf/bin" >> "$GITHUB_PATH"
+          pipx install esptool==5.3.1
+      - run: make

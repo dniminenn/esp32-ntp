@@ -2,8 +2,16 @@
 // Build-time settings. There is no settings store in this firmware.
 #pragma once
 
+/* A board's own address and MAC go in config.local.h, which is not tracked. */
+#if __has_include("config.local.h")
+#include "config.local.h"
+#endif
+#ifndef CFG_IP
 #define CFG_IP {192, 168, 1, 123}
+#endif
+#ifndef CFG_MAC
 #define CFG_MAC {0x02, 0x00, 0x00, 0x00, 0x00, 0x01}
+#endif
 
 /* wiring */
 #define PIN_W5_SCLK 32

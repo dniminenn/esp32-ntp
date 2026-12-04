@@ -1,5 +1,7 @@
 /build/
-/managed_components/
+
+# this board's own address and MAC
+/config.local.h
 
 # IDE/editor settings
 /.vscode/
@@ -15,10 +17,5 @@
 __pycache__/
 *.pyc
 
-# ESP-IDF generated files we don't track
-/sdkconfig
-/sdkconfig.old
-
 # Logs
 *.log
-

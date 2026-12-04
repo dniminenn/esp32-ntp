@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Unlicense
-// Host test for the parts with no hardware in them: cc -I.. host_test.c ../clock.c ../proto.c ../nmea.c -lm
+// Host test for the parts with no hardware in them: make test
 #include "clock.h"
 #include "config.h"
 #include "nmea.h"

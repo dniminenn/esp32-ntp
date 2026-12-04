@@ -1,82 +1,51 @@
-SHELL := /usr/bin/env bash
-
 # SPDX-License-Identifier: Unlicense
+# Bare-metal build: the compiler and esptool only, no ESP-IDF.
+# From an ESP-IDF install if there is one (the newest it holds), else from PATH.
+TC ?= $(or $(patsubst %gcc,%,$(lastword $(sort $(wildcard \
+  $(HOME)/.espressif/tools/xtensa-esp-elf/*/xtensa-esp-elf/bin/xtensa-esp32-elf-gcc)))),xtensa-esp32-elf-)
+ESPTOOL ?= $(or $(lastword $(sort $(wildcard $(HOME)/.espressif/python_env/*/bin/esptool))),esptool)
+PORT ?= /dev/ttyUSB0
+VERSION ?= $(shell git describe --always --dirty 2>/dev/null || echo unknown)
 
-# Adjust if your ESP-IDF lives elsewhere (or export IDF_PATH)
-IDF_PATH ?= $(HOME)/esp/esp-idf-v6.0.2
-IDF_EXPORT := . $(IDF_PATH)/export.sh &&
+B := build
+SRC_C := main.c hw.c w5.c clock.c tcxo.c ds3231.c flash.c store.c disp.c proto.c nmea.c lib.c
+SRC_S := vectors.S start.S fire.S
+OBJ := $(SRC_C:%.c=$(B)/%.o) $(SRC_S:%.S=$(B)/%.o)
 
-# sdkconfig is generated from sdkconfig.defaults by idf.py set-target. TARGET defaults to
-# whatever the current sdkconfig was generated for, so `make build TARGET=esp32s3` switches
-# and a bare `make build` stays put.
-CUR_TARGET := $(shell sed -n 's/\r$$//; s/^CONFIG_IDF_TARGET="\(.*\)"$$/\1/p' sdkconfig 2>/dev/null)
-TARGET ?= $(if $(CUR_TARGET),$(CUR_TARGET),esp32)
-PORT ?= $(firstword $(wildcard /dev/ttyUSB0 /dev/ttyACM0) /dev/ttyUSB0)
-BAUD ?= 921600
-JOBS ?= $(shell nproc)
+CFLAGS := -std=gnu11 -O2 -g -ffreestanding -mtext-section-literals \
+  -ffunction-sections -fdata-sections -fno-tree-loop-distribute-patterns \
+  -Wall -Wextra -Werror -DVERSION='"$(VERSION)"' $(EXTRA)
 
-# The IDF version this tree was last configured with, and the one at IDF_PATH.
-IDF_WANT := $(shell awk '/^  idf:/{f=1} f && /^    version:/{print $$2; exit}' dependencies.lock 2>/dev/null)
-IDF_HAVE := $(shell sed -n 's/^set(IDF_VERSION_[A-Z]* \([0-9]*\))$$/\1/p' $(IDF_PATH)/tools/cmake/version.cmake 2>/dev/null | paste -sd.)
-DOCKER_IMAGE ?= espressif/idf:v$(IDF_WANT)
+all: $(B)/bare.bin
 
-# Settings image for a board that cannot reach its own settings page yet. See settings.example.csv.
-SETTINGS ?= settings.csv
-NVS_OFFSET := $(shell awk -F, '/^nvs,/{gsub(/ /,"");print $$4}' partitions.csv)
-NVS_SIZE := $(shell awk -F, '/^nvs,/{gsub(/ /,"");print $$5}' partitions.csv)
+$(B)/%.o: %.c $(wildcard *.h) | $(B)
+	$(TC)gcc $(CFLAGS) -c -o $@ $<
 
-.PHONY: all target build docker-build nvs nvs-erase flash monitor flash-monitor erase clean fullclean size menuconfig doctor
+$(B)/%.o: %.S | $(B)
+	$(TC)gcc -mtext-section-literals -c -o $@ $<
 
-all: build
+$(B)/bare.elf: $(OBJ) bare.ld
+	$(TC)gcc -nostdlib -Wl,-T,bare.ld -Wl,--gc-sections -Wl,-Map,$(B)/bare.map \
+	  -o $@ $(OBJ) -lgcc
+	$(TC)size $@
 
-target:
-	@test -n "$(IDF_WANT)" || { echo "run make from the project root"; exit 1; }
-	@if [ -n "$(IDF_HAVE)" ] && [ "$(IDF_HAVE)" != "$(IDF_WANT)" ]; then echo "warning: IDF $(IDF_HAVE) at $(IDF_PATH), this tree is built against $(IDF_WANT)"; fi
-	@if [ "$(CUR_TARGET)" != "$(TARGET)" ]; then $(IDF_EXPORT) idf.py set-target $(TARGET); fi
+$(B)/bare.bin: $(B)/bare.elf
+	$(ESPTOOL) --chip esp32 elf2image --flash-mode dio --flash-freq 80m \
+	  --flash-size 2MB -o $@ $<
 
-build: target
-	$(IDF_EXPORT) IDF_CCACHE_ENABLE=1 idf.py build
+# The bootloader and partition table already on the board are kept.
+flash: $(B)/bare.bin
+	$(ESPTOOL) --chip esp32 -p $(PORT) -b 460800 write-flash 0x10000 $<
 
-flash: target
-	$(IDF_EXPORT) IDF_CCACHE_ENABLE=1 idf.py -p $(PORT) -b $(BAUD) flash
+test: | $(B)
+	$(CC) -std=gnu11 -O2 -Wall -Wextra -I. -o $(B)/host_test \
+	  test/host_test.c clock.c tcxo.c store.c disp.c proto.c nmea.c -lm
+	$(B)/host_test
 
-monitor:
-	$(IDF_EXPORT) idf.py -p $(PORT) monitor
-
-flash-monitor: target
-	$(IDF_EXPORT) IDF_CCACHE_ENABLE=1 idf.py -p $(PORT) -b $(BAUD) flash monitor
-
-erase:
-	$(IDF_EXPORT) idf.py -p $(PORT) erase-flash
-
-size: target
-	$(IDF_EXPORT) idf.py size
-
-menuconfig: target
-	$(IDF_EXPORT) idf.py menuconfig
+$(B):
+	mkdir -p $(B)
 
 clean:
-	$(IDF_EXPORT) idf.py clean
+	rm -rf $(B)
 
-fullclean:
-	rm -rf build
-
-doctor:
-	$(IDF_EXPORT) idf.py doctor
-
-nvs:
-	@test -f "$(SETTINGS)" || { echo "$(SETTINGS) not found, start from settings.example.csv"; exit 1; }
-	@mkdir -p build
-	$(IDF_EXPORT) python -m esp_idf_nvs_partition_gen generate "$(SETTINGS)" build/settings.bin $(NVS_SIZE)
-	$(IDF_EXPORT) python -m esptool -p $(PORT) -b $(BAUD) write-flash $(NVS_OFFSET) build/settings.bin
-
-nvs-erase:
-	$(IDF_EXPORT) python -m esptool -p $(PORT) -b $(BAUD) erase-region $(NVS_OFFSET) $(NVS_SIZE)
-
-# Same toolchain CI uses, no local IDF needed. Always a clean build.
-docker-build:
-	@test -n "$(IDF_WANT)" || { echo "run make from the project root"; exit 1; }
-	docker run --rm -u $(shell id -u):$(shell id -g) -e HOME=/tmp -e IDF_GIT_SAFE_DIR='*' \
-	  -v "$(CURDIR):/project" -w /project $(DOCKER_IMAGE) idf.py set-target $(TARGET) build
-
-
+.PHONY: all flash test clean
