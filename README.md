@@ -50,6 +50,31 @@ What those numbers do and do not mean:
 - Samples that queue behind other traffic arrive late by microseconds. Their round-trip
   delay grows by twice the offset error, so a client that filters on delay drops them.
 
+## The timed send
+
+A reply is written into the W5500 whole, already carrying the transmit time it is about to
+have, and only then told to go. The command that sends it is issued on a chosen CPU cycle by
+[`fire.S`](fire.S), the one part of the firmware that has to be assembly.
+
+- The CPU runs at 80 MHz, the clock the capture counter runs on, so a CPU cycle is a
+  capture tick.
+- `fire_at` waits in a zero-overhead loop of one-cycle instructions and then starts the SPI
+  transfer. The write lands the same number of cycles after its target however early or late
+  the routine was entered. A wait loop in C takes several cycles a pass, and how many
+  depends on the compiler.
+- The target is always on the same phase of the SPI clock divider, and chip select is
+  released on a fixed cycle as well.
+- Nothing can get in between, because the application has no interrupts.
+
+On the clock in service the write has landed 12 cycles after its target on every send, with
+no target missed (`fire_skew_min`, `fire_skew_max` and `fire_miss` on the statistics page).
+What is left of the uncertainty in a predicted transmit time comes after the command, in the
+W5500. Each send is timed by its SENDOK interrupt, and that delay is learned for the next
+prediction.
+
+The other two assembly files, `start.S` and `vectors.S`, are the startup code and exception
+vectors that ESP-IDF would otherwise supply. They do not touch timekeeping.
+
 ## Holdover
 
 When the PPS stops, the clock coasts on the crystal, steered by a DS3231.
