@@ -2,6 +2,9 @@
 
 #include "gps.h"
 #include "gps_quality_fresh.h"
+extern "C" {
+#include "tcxo.h"
+}
 #include <stdlib.h>
 #include "config.h"
 #include "civil_time.h"
@@ -70,15 +73,14 @@ static const uint32_t kTcxoDriverPrescale = kTcxoPrescale / 2 + 1;
 #else
 static const uint32_t kTcxoDriverPrescale = kTcxoPrescale;
 #endif
-static const double   kTcxoHoldoverFloorPpm = 0.05;        // never claim better than this
-// dispersion ceiling governs (~55 h)
+static const double   kTcxoHoldoverFloorPpm = 0.15;        // never claim better than this
+static const double   kTcxoFreeFloorPpm = 0.5;             // past a retune whose edge is not learned
+// dispersion ceiling governs (~18 h)
 static const int64_t  kHoldoverMaxTcxoUs = 72LL * 3600LL * 1000000LL;
-static const uint32_t kTcxoMinLearnSamples = 60;           // before trusting a correction
 /* GPS flywheel: serve smoothed pulses. */
 static const double   kFwAlpha = 1.0 / 32.0;   // ~30 s pulse averaging
 static const double   kFwClampNs = 500.0;      // beyond this, serve raw
 static const uint32_t kFwSettle = 64;          // pulses before trusting
-static const float    kTcxoTempMin = -40.0f;               // full rated range, 0.5C step
 
 static uint32_t unix_to_ntp_seconds(time_t unixSec) {
   return (uint32_t)((uint64_t)unixSec + 2208988800ULL);
@@ -103,21 +105,16 @@ GpsDiscipline::GpsDiscipline()
     filteredFrequencyPpm(0), filteredRmsOffsetSec(0),
     capTimer(nullptr), capChannel(nullptr), rxCapChannel(nullptr),
     rxCapTick(0), rxCapSeq(0),
-    tcxoCapChannel(nullptr), tcxoSeq(0), tcxoTickExt(0), tcxoCount(0),
-    tcxoRawPub(0), tcxoLastRaw(0), tcxoTickInit(false),
-    tcxoRingHead(0), tcxoRingN(0), tcxoLastSnapUs(0),
-    tcxoCyclesPerEvent(0), tcxoApbPerSec(0), tcxoRatioValid(false),
+    tcxoCapChannel(nullptr), tcxoFifoHead(0), tcxoFifoTail(0), tcxoFifoSeen(0),
+    tcxoLastSnapUs(0), tcxoWasValid(false), tcxoBadLogged(0),
     rtcTempC(0), rtcTempUs(0),
-    tcxoGlobalPpm(0), tcxoGlobalN(0), tcxoLiveErrPpm(0), tcxoResidualPpm(0),
-    tcxoHoldoverPpm(0), tcxoHoldoverGood(false), tcxoCorrFromBin(false),
+    tcxoHoldoverPpm(0), tcxoHoldoverGood(false), tcxoGrowSec(0), tcxoGrowLastUs(0),
     tcxoHoldStartUs(0), tcxoHoldLastUs(0), tcxoHoldPpmSecIntegral(0), tcxoAvgPpm(0),
     tcxoPpsPrevValid(false), tcxoPpsPrevCnt(0), tcxoPpsPrevSub(0),
-    tcxoPpsPrevSec(0), tcxoPpsFreqInit(false), tcxoPpsFreqNsPerS(0),
+    tcxoPpsPrevSec(0), tcxoPpsPrevBad(0), tcxoPpsFreqInit(false), tcxoPpsFreqNsPerS(0),
     tcxoPpsDevNs(0), tcxoPpsRmsNs(0),
     tcxoFlywheelNs(0), tcxoFwSettle(0), tcxoFwValid(false),
     anchorSeq(0), anchorCapTick(0), anchorSec1900(0), anchorFrac(0) {
-  memset(tcxoBinPpm, 0, sizeof(tcxoBinPpm));
-  memset(tcxoBinN, 0, sizeof(tcxoBinN));
 }
 
 esp_err_t GpsDiscipline::begin(int uartPort_, int baud_, int txPin_, int rxPin_, int ppsGpio_) {
@@ -313,26 +310,28 @@ bool IRAM_ATTR GpsDiscipline::tcxo_capture_callback(
     mcpwm_cap_channel_handle_t ch, const mcpwm_capture_event_data_t* edata,
     void* ctx) {
   GpsDiscipline* self = reinterpret_cast<GpsDiscipline*>(ctx);
-  uint32_t raw = edata->cap_value;
-  if (!self->tcxoTickInit) {
-    self->tcxoTickInit = true;
-    self->tcxoLastRaw = raw;
-    return false;
+  uint32_t head = self->tcxoFifoHead;
+  // full: drop it; tcxo_event() counts missed captures from the spacing
+  if (head - self->tcxoFifoTail < kTcxoFifo) {
+    self->tcxoFifo[head % kTcxoFifo] = edata->cap_value;
+    __sync_synchronize();
+    self->tcxoFifoHead = head + 1;
   }
-  int32_t d = (int32_t)(raw - self->tcxoLastRaw);   // wrap-safe: ~625k ticks apart
-  self->tcxoLastRaw = raw;
-  self->tcxoSeq = self->tcxoSeq + 1;
-  __sync_synchronize();
-  self->tcxoTickExt += d;
-  self->tcxoCount = self->tcxoCount + 1;
-  self->tcxoRawPub = raw;
-  __sync_synchronize();
-  self->tcxoSeq = self->tcxoSeq + 1;
   return false;
+}
+
+void GpsDiscipline::tcxoDrain() {
+  uint32_t head = tcxoFifoHead;
+  __sync_synchronize();
+  while (tcxoFifoTail != head) {
+    tcxo_event(tcxoFifo[tcxoFifoTail % kTcxoFifo]);
+    tcxoFifoTail = tcxoFifoTail + 1;
+  }
 }
 
 esp_err_t GpsDiscipline::beginTcxoCapture(int gpio) {
   if (gpio < 0 || capTimer == nullptr) return ESP_ERR_INVALID_ARG;
+  tcxo_init();
   mcpwm_capture_channel_config_t cfg = {};
   cfg.gpio_num = gpio;
   cfg.prescale = kTcxoDriverPrescale;
@@ -358,45 +357,17 @@ void GpsDiscipline::setRtcTemp(float tempC) {
   rtcTempUs = esp_timer_get_time();
 }
 
-// correction for current die temperature
-bool GpsDiscipline::tcxoCorrPpm(double& out, bool& fromBin) const {
-  fromBin = false;
-  bool tempFresh = rtcTempUs != 0 &&
-                   esp_timer_get_time() - rtcTempUs < 300000000LL;   // 5 min
-  if (tempFresh) {
-    int bin = (int)((rtcTempC - kTcxoTempMin) * 2.0f);
-    for (int r = 0; r <= 4; ++r) {           // search outward to ±2C
-      for (int s = -1; s <= 1; s += 2) {
-        int b = bin + (s < 0 ? -r : r);
-        if (b < 0 || b >= kTcxoBins) continue;
-        if (tcxoBinN[b] >= 32) { out = tcxoBinPpm[b]; fromBin = true; return true; }
-        if (r == 0) break;                   // don't visit bin twice
-      }
-    }
-  }
-  if (tcxoGlobalN >= kTcxoMinLearnSamples) { out = tcxoGlobalPpm; return true; }
-  return false;
-}
-
 // PPS timestamped against TCXO ticks
 void GpsDiscipline::tcxoPpsSample(uint32_t ppsCapTick, uint32_t gpsSec) {
-  if (tcxoCapChannel == nullptr || !tcxoRatioValid) {
+  const struct tcxo_stats* ts = tcxo_get_stats();
+  uint32_t cnt = 0, raw = 0;
+  if (tcxoCapChannel != nullptr) tcxoDrain();
+  if (tcxoCapChannel == nullptr || !ts->ratio_valid || !tcxo_last(&raw, &cnt)) {
     tcxoPpsPrevValid = false;
     tcxoFwValid = false;
     return;
   }
-  uint32_t cnt = 0, raw = 0, s;
-  int tries = 0;
-  for (;;) {
-    if (++tries > 8) return;
-    s = tcxoSeq;
-    if (s & 1) continue;
-    __sync_synchronize();
-    cnt = tcxoCount;
-    raw = tcxoRawPub;
-    __sync_synchronize();
-    if (tcxoSeq == s) break;
-  }
+  double apbPerSec = 80000000.0 * (1.0 + (double)ts->xtal_ppt * 1e-12);
   // ticks from newest 32k capture
   // bound: one capture period max
   int32_t sub = (int32_t)(ppsCapTick - raw);
@@ -404,9 +375,10 @@ void GpsDiscipline::tcxoPpsSample(uint32_t ppsCapTick, uint32_t gpsSec) {
 
   if (tcxoPpsPrevValid) {
     uint32_t dSec = gpsSec - tcxoPpsPrevSec;
-    if (dSec >= 1 && dSec <= 5) {
-      double cycles = (double)(uint32_t)(cnt - tcxoPpsPrevCnt) * tcxoCyclesPerEvent
-                    + (double)(sub - tcxoPpsPrevSub) * (32768.0 / tcxoApbPerSec);
+    // cnt is in 32k cycles, stray edges already taken out
+    if (dSec >= 1 && dSec <= 5 && ts->bad_spacing == tcxoPpsPrevBad) {
+      double cycles = (double)(uint32_t)(cnt - tcxoPpsPrevCnt)
+                    + (double)(sub - tcxoPpsPrevSub) * (32768.0 / apbPerSec);
       double devNs = (cycles / 32768.0 - (double)dSec) * 1e9;
       double devPerSec = devNs / (double)dSec;
       if (!tcxoPpsFreqInit) {
@@ -435,7 +407,7 @@ void GpsDiscipline::tcxoPpsSample(uint32_t ppsCapTick, uint32_t gpsSec) {
         }
       }
     } else {
-      tcxoPpsFreqInit = false;   // gap: trend stale
+      tcxoPpsFreqInit = false;   // gap or restarted count: trend stale
       tcxoFlywheelNs = 0;
       tcxoFwSettle = 0;
       tcxoFwValid = false;
@@ -445,118 +417,62 @@ void GpsDiscipline::tcxoPpsSample(uint32_t ppsCapTick, uint32_t gpsSec) {
   tcxoPpsPrevCnt = cnt;
   tcxoPpsPrevSub = sub;
   tcxoPpsPrevSec = gpsSec;
+  tcxoPpsPrevBad = ts->bad_spacing;
 }
 
-// 1 Hz: ratio, learning, holdover
+// 1 Hz: ratio, learning, holdover (all in tcxo.c)
 void GpsDiscipline::tcxoUpdate() {
   if (tcxoCapChannel == nullptr) return;
+  tcxoDrain();
   int64_t nowUs = esp_timer_get_time();
   if (nowUs - tcxoLastSnapUs < 1000000) return;
   tcxoLastSnapUs = nowUs;
 
-  int64_t tick = 0;
-  uint32_t cnt = 0, s;
-  int tries = 0;
-  for (;;) {
-    if (++tries > 8) return;
-    s = tcxoSeq;
-    if (s & 1) continue;
-    __sync_synchronize();
-    tick = tcxoTickExt;
-    cnt = tcxoCount;
-    __sync_synchronize();
-    if (tcxoSeq == s) break;
-  }
+  // the GPS rate only while disciplined; 0 puts tcxo.c in holdover
+  bool learn = gpsLock && !holdover && fitValid && fitCount >= 120;
+  // a retune must be seen within seconds: the temperature is read every second
+  bool tempFresh = rtcTempUs != 0 && nowUs - rtcTempUs < 5000000LL;
+  tcxo_second(learn ? (int64_t)llround(fitTicksPerSec * 65536.0) : 0, tempFresh ? 1 : 0,
+              (int)lroundf(rtcTempC * 4.0f));
+  const struct tcxo_stats* ts = tcxo_get_stats();
 
-  int oldest = (tcxoRingHead + kTcxoRing - tcxoRingN) % kTcxoRing;
-  bool haveBase = tcxoRingN >= 2;
-  int64_t baseTick = haveBase ? tcxoRing[oldest].tick : 0;
-  uint32_t baseCnt = haveBase ? tcxoRing[oldest].count : 0;
-  tcxoRing[tcxoRingHead] = { tick, cnt };
-  tcxoRingHead = (tcxoRingHead + 1) % kTcxoRing;
-  if (tcxoRingN < kTcxoRing) tcxoRingN++;
-
-  if (haveBase) {
-    uint32_t dCnt = cnt - baseCnt;
-    if (dCnt == 0) {
-      // 32k stopped; restart accumulation
-      static bool stallWarned = false;
-      if (!stallWarned) {
-        stallWarned = true;
-        ESP_LOGW(TAG, "32kHz input silent — no TCXO edges (check 32K wiring/pull-up)");
-      }
-      tcxoRingN = 0;
-      tcxoRatioValid = false;
-      tcxoHoldoverGood = false;
-      return;
-    }
-    // Do not mistake a driver prescale mismatch or lost edges for a different
-    // valid divisor: the reference is only usable at the intended 256 cycles.
-    if (tcxoCyclesPerEvent == 0) {
-      if (dCnt < 128) return;
-      double kf = (double)(tick - baseTick) / (double)dCnt * 32768.0 / 80000000.0;
-      if (fabs(kf - (double)kTcxoPrescale) > 0.25) {
-        ESP_LOGW(TAG, "32kHz capture spacing %.3f cycles/event (expected %u); rejecting TCXO reference",
-                 kf, (unsigned)kTcxoPrescale);
-        tcxoRingN = 0;
-        tcxoRatioValid = false;
-        tcxoHoldoverGood = false;
-        return;
-      }
-      tcxoCyclesPerEvent = kTcxoPrescale;
-      ESP_LOGI(TAG, "TCXO capture calibrated: %.0f cycles/event (%.1f events/s)",
-               tcxoCyclesPerEvent, 32768.0 / tcxoCyclesPerEvent);
-    }
-    double tcxoSec = (double)dCnt * tcxoCyclesPerEvent / 32768.0;
-    double r = (double)(tick - baseTick) / tcxoSec;
-    if (r > 79960000.0 && r < 80040000.0) {   // ±500 ppm sanity
-      if (!tcxoRatioValid)
-        ESP_LOGI(TAG, "TCXO reference live: crystal at %+.3f ppm vs 32kHz",
-                 (r / 80000000.0 - 1.0) * 1e6);
-      tcxoApbPerSec = r;
-      tcxoRatioValid = true;
-    } else {
-      tcxoRatioValid = false;
+  uint32_t head = tcxoFifoHead;
+  if (head == tcxoFifoSeen) {
+    static bool stallWarned = false;
+    if (!stallWarned) {
+      stallWarned = true;
+      ESP_LOGW(TAG, "32kHz input silent — no TCXO edges (check 32K wiring/pull-up)");
     }
   }
-
-  // learn when disciplined; clamp ±50ppm
-  if (tcxoRatioValid && gpsLock && !holdover && fitValid && fitCount >= 120) {
-    double e = (fitTicksPerSec / tcxoApbPerSec - 1.0) * 1e6;  // ppm; fast TCXO > 0
-    if (e > -50.0 && e < 50.0) {
-      tcxoLiveErrPpm = e;
-      // residual against pre-fold correction
-      double corr;
-      bool fromBin;
-      if (tcxoCorrPpm(corr, fromBin))
-        tcxoResidualPpm += 0.01 * (fabs(e - corr) - tcxoResidualPpm);
-      else
-        tcxoResidualPpm = 0.5;   // first samples: pessimistic until measured
-      if (tcxoGlobalN == 0) tcxoGlobalPpm = e;
-      else tcxoGlobalPpm += 0.01 * (e - tcxoGlobalPpm);
-      tcxoGlobalN++;
-      bool tempFresh = rtcTempUs != 0 && nowUs - rtcTempUs < 300000000LL;
-      if (tempFresh) {
-        int bin = (int)((rtcTempC - kTcxoTempMin) * 2.0f);
-        if (bin >= 0 && bin < kTcxoBins) {
-          if (tcxoBinN[bin] == 0) tcxoBinPpm[bin] = (float)e;
-          else tcxoBinPpm[bin] += 0.05f * ((float)e - tcxoBinPpm[bin]);
-          if (tcxoBinN[bin] < 65535) tcxoBinN[bin]++;
-        }
-      }
-    }
+  tcxoFifoSeen = head;
+  if (ts->bad_spacing != tcxoBadLogged) {
+    tcxoBadLogged = ts->bad_spacing;
+    ESP_LOGW(TAG, "32kHz capture spacing off by %d ticks over %u events; TCXO measurement restarted",
+             (int)ts->bad_off, (unsigned)ts->bad_n);
   }
+  if (ts->ratio_valid && !tcxoWasValid)
+    ESP_LOGI(TAG, "TCXO reference live: crystal at %+.3f ppm vs 32kHz", (double)ts->xtal_ppt * 1e-6);
+  tcxoWasValid = ts->ratio_valid;
 
-  // holdover frequency, never stale
-  double corr;
-  bool fromBin;
-  if (tcxoRatioValid && tcxoCorrPpm(corr, fromBin)) {
-    double fEst = tcxoApbPerSec * (1.0 + corr * 1e-6);
-    tcxoHoldoverPpm = (fEst / 80000000.0 - 1.0) * 1e6;
-    tcxoCorrFromBin = fromBin;
+  // holdover frequency: kept through short 32k gaps by tcxo.c
+  int64_t hold = tcxo_hold_rate_q16();
+  if (hold) {
+    tcxoHoldoverPpm = ((double)hold / 65536.0 / 80000000.0 - 1.0) * 1e6;
     tcxoHoldoverGood = true;
   } else {
     tcxoHoldoverGood = false;
+  }
+
+  // dispersion is charged second by second, so a stretch at the worse rate stays charged
+  if (!holdover) {
+    tcxoGrowSec = 0;
+    tcxoGrowLastUs = 0;
+  } else if (tcxoHoldoverGood) {
+    int64_t fromUs = tcxoGrowLastUs ? tcxoGrowLastUs : (int64_t)lastGoodPpsUs;
+    double ratePpm = fmax((double)ts->resid_ppt * 1e-6,
+                          ts->from == TCXO_FROM_FREE ? kTcxoFreeFloorPpm : kTcxoHoldoverFloorPpm);
+    tcxoGrowSec = tcxoGrowSec + ratePpm * 1e-6 * (double)(nowUs - fromUs) / 1e6;
+    tcxoGrowLastUs = nowUs;
   }
 
   /* serve average frequency since anchor */
@@ -1268,10 +1184,19 @@ void GpsDiscipline::getStats(GpsStats& out) const {
   out.fitValid      = fitValid;
   out.fitSamples    = (uint32_t)fitCount;
   out.fitTicksPerSec = fitValid ? fitTicksPerSec : 0.0;
-  out.tcxoValid     = tcxoRatioValid;
-  out.tcxoErrPpm    = tcxoLiveErrPpm;
-  out.tcxoResidualPpm = tcxoResidualPpm;
-  out.tcxoSamples   = tcxoGlobalN;
+  const struct tcxo_stats* ts = tcxo_get_stats();
+  const struct tcxo_table* tt = tcxo_get_table();
+  uint32_t edges = 0;
+  for (int i = 0; i < TCXO_BINS; ++i) edges += (tt->hi_n[i] != 0) + (tt->lo_n[i] != 0);
+  out.tcxoValid     = ts->ratio_valid;
+  out.tcxoErrPpm    = (double)ts->err_ppt * 1e-6;
+  out.tcxoResidualPpm = (double)ts->resid_ppt * 1e-6;
+  out.tcxoSamples   = tt->global_n;
+  out.tcxoFrom      = ts->from;
+  out.tcxoEdges     = edges;
+  out.tcxoK         = (double)ts->k_ppm * 1e-6;
+  out.tcxoSlips     = ts->slips;
+  out.tcxoBadSpacing = ts->bad_spacing;
   out.rtcTempC      = rtcTempC;
   out.tcxoPpsDevNs  = tcxoPpsDevNs;
   out.tcxoPpsRmsNs  = tcxoPpsRmsNs;
@@ -1284,15 +1209,14 @@ double GpsDiscipline::getFrequencyPpm() const {
   return statFrequencyPpm;
 }
 
+uint32_t GpsDiscipline::tcxoSampleCount() const { return tcxo_get_table()->global_n; }
+
 // versioned NVS blob layout
 struct TcxoNvsState {
   uint32_t magic;
-  float binPpm[GpsDiscipline::kTcxoBins];
-  uint16_t binN[GpsDiscipline::kTcxoBins];
-  float globalPpm;
-  uint32_t globalN;
+  struct tcxo_table table;
 };
-static const uint32_t kTcxoStateMagic = 0x54435832;  // layout version
+static const uint32_t kTcxoStateMagic = 0x54435833;  // layout version
 static const char* kTcxoNvsNs = "tcxo";
 static const char* kTcxoNvsKey = "state";
 
@@ -1302,33 +1226,30 @@ void GpsDiscipline::tcxoRestoreFromNvs() {
   TcxoNvsState* st = (TcxoNvsState*)malloc(sizeof(TcxoNvsState));
   if (!st) { nvs_close(h); return; }
   size_t len = sizeof(*st);
+  // an older layout has another size and magic: start empty
   bool ok = nvs_get_blob(h, kTcxoNvsKey, st, &len) == ESP_OK &&
             len == sizeof(*st) && st->magic == kTcxoStateMagic;
   nvs_close(h);
   // reject implausible blob
-  if (ok && !(st->globalPpm > -50.0f && st->globalPpm < 50.0f)) ok = false;
-  for (int i = 0; ok && i < kTcxoBins; ++i)
-    if (st->binN[i] && !(st->binPpm[i] > -50.0f && st->binPpm[i] < 50.0f)) ok = false;
+  if (ok && !(st->table.global_ppt > -50000000 && st->table.global_ppt < 50000000)) ok = false;
   if (ok) {
-    memcpy(tcxoBinPpm, st->binPpm, sizeof(tcxoBinPpm));
-    memcpy(tcxoBinN, st->binN, sizeof(tcxoBinN));
-    tcxoGlobalPpm = st->globalPpm;
-    tcxoGlobalN = st->globalN;
-    // pessimistic seed after restore
-    tcxoResidualPpm = 0.5;
-    ESP_LOGI(TAG, "TCXO tempcomp restored (%u samples)", (unsigned)st->globalN);
+    *tcxo_get_table() = st->table;
+    tcxo_table_loaded();
+    ESP_LOGI(TAG, "TCXO table restored (%u samples)", (unsigned)st->table.global_n);
   }
   free(st);
 }
 
 bool GpsDiscipline::tcxoPersistToNvs() {
-  TcxoNvsState* st = (TcxoNvsState*)malloc(sizeof(TcxoNvsState));
+  TcxoNvsState* st = (TcxoNvsState*)calloc(1, sizeof(TcxoNvsState));
   if (!st) return false;
   st->magic = kTcxoStateMagic;
-  memcpy(st->binPpm, (const void*)tcxoBinPpm, sizeof(st->binPpm));
-  memcpy(st->binN, (const void*)tcxoBinN, sizeof(st->binN));
-  st->globalPpm = (float)tcxoGlobalPpm;
-  st->globalN = tcxoGlobalN;
+  // loop() writes the table once a second: keep a copy that did not change underneath
+  const struct tcxo_table* live = tcxo_get_table();
+  for (int i = 0; i < 3; ++i) {
+    memcpy(&st->table, live, sizeof(st->table));
+    if (memcmp(&st->table, live, sizeof(st->table)) == 0) break;
+  }
   nvs_handle_t h;
   bool ok = false;
   if (nvs_open(kTcxoNvsNs, NVS_READWRITE, &h) == ESP_OK) {
@@ -1359,13 +1280,10 @@ double GpsDiscipline::getRootDispersion() const {
    * six minutes of a holdover budgeted for an hour, while its real error at
    * that point was about 2us.
    */
-  /* TCXO holdover: linear growth */
+  /* TCXO holdover: charged in tcxoUpdate(), never below the floor */
   if (tcxoHoldoverGood) {
-    // unlearned temperature: claim 10x worse
-    double floorPpm = tcxoCorrFromBin ? kTcxoHoldoverFloorPpm
-                                      : 10.0 * kTcxoHoldoverFloorPpm;
-    double rPpm = fmax(tcxoResidualPpm, floorPpm);
-    return fabs(filteredRmsOffsetSec) + rPpm * 1e-6 * sinceGoodSec + 16e-6;
+    double growSec = fmax((double)tcxoGrowSec, kTcxoHoldoverFloorPpm * 1e-6 * sinceGoodSec);
+    return fabs(filteredRmsOffsetSec) + growSec + 16e-6;
   }
 
   // A linear fit over kFitWin lags a ramp by half its window; the EWMA on top

@@ -321,7 +321,7 @@ void WebServer::sendMetrics() {
     gs.residualPredictedSec);
 
   /* DS3231/TCXO metrics */
-  if (blen > 0 && blen < (int)(sizeof(g_resp) - hdrReserve) - 1600) {
+  if (blen > 0 && blen < (int)(sizeof(g_resp) - hdrReserve) - 2800) {
     int cap = (int)(sizeof(g_resp) - hdrReserve);
     blen += snprintf(body + blen, blen < cap ? cap - blen : 0,
       "# HELP ntp_rtc_present DS3231 fitted and answering (-1 not configured, 0 not answering)\n"
@@ -339,12 +339,27 @@ void WebServer::sendMetrics() {
       "# HELP ntp_tcxo_err_ppm Measured DS3231 TCXO error against GPS (newest, locked only)\n"
       "# TYPE ntp_tcxo_err_ppm gauge\n"
       "ntp_tcxo_err_ppm %.4f\n"
-      "# HELP ntp_tcxo_residual_ppm EWMA |error - learned correction|; TCXO-holdover dispersion grows at this rate\n"
+      "# HELP ntp_tcxo_residual_ppm How far learned edges and in-step tracking have been from GPS; TCXO-holdover dispersion grows at this rate or its floor\n"
       "# TYPE ntp_tcxo_residual_ppm gauge\n"
       "ntp_tcxo_residual_ppm %.4f\n"
-      "# HELP ntp_tcxo_samples Locked seconds folded into the learned tempcomp\n"
+      "# HELP ntp_tcxo_samples Locked seconds the DS3231 has been measured against GPS\n"
       "# TYPE ntp_tcxo_samples counter\n"
       "ntp_tcxo_samples %" PRIu32 "\n"
+      "# HELP ntp_tcxo_from What the holdover rate rests on: 0 carried past an unlearned retune, 1 the last GPS rate tracked inside a quarter degree, 2 a learned edge\n"
+      "# TYPE ntp_tcxo_from gauge\n"
+      "ntp_tcxo_from %u\n"
+      "# HELP ntp_tcxo_edges Quarter-degree edges of the DS3231 sawtooth learned so far\n"
+      "# TYPE ntp_tcxo_edges gauge\n"
+      "ntp_tcxo_edges %" PRIu32 "\n"
+      "# HELP ntp_tcxo_k Share of a crystal-to-TCXO ratio change inside a step that is the crystal's\n"
+      "# TYPE ntp_tcxo_k gauge\n"
+      "ntp_tcxo_k %.4f\n"
+      "# HELP ntp_tcxo_slips_total Stray 32kHz edges accounted for\n"
+      "# TYPE ntp_tcxo_slips_total counter\n"
+      "ntp_tcxo_slips_total %" PRIu32 "\n"
+      "# HELP ntp_tcxo_bad_spacing_total 32kHz capture spacings refused; the measurement started over\n"
+      "# TYPE ntp_tcxo_bad_spacing_total counter\n"
+      "ntp_tcxo_bad_spacing_total %" PRIu32 "\n"
       "# HELP ntp_pps_vs_tcxo_ns Newest PPS deviation from the TCXO tick stream, frequency-detrended. No local oscillator in the loop: this is the pulse itself plus 12.5 ns capture quantisation.\n"
       "# TYPE ntp_pps_vs_tcxo_ns gauge\n"
       "ntp_pps_vs_tcxo_ns %.1f\n"
@@ -364,6 +379,11 @@ void WebServer::sendMetrics() {
       gs.tcxoErrPpm,
       gs.tcxoResidualPpm,
       gs.tcxoSamples,
+      (unsigned)gs.tcxoFrom,
+      gs.tcxoEdges,
+      gs.tcxoK,
+      gs.tcxoSlips,
+      gs.tcxoBadSpacing,
       gs.tcxoPpsDevNs,
       gs.tcxoPpsRmsNs,
       gs.tcxoFlywheelNs,

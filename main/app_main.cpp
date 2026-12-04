@@ -198,8 +198,8 @@ static void rtc_task(void* arg) {
     vTaskDelay(pdMS_TO_TICKS(1000));
     unsigned long nowMs = (unsigned long)(esp_timer_get_time() / 1000ULL);
 
-    /* temp feeds tempcomp learning */
-    if (nowMs - lastTempMs >= 10000) {
+    /* every second: a change of the reading is a DS3231 retune, and holdover must see it promptly */
+    if (nowMs - lastTempMs >= 1000) {
       lastTempMs = nowMs;
       float t;
       if (g_rtc->readTempC(t)) {

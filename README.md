@@ -131,10 +131,15 @@ almost always one of those rather than the ESP32.
   directly, and it lands on the last MCPWM capture channel, sharing the 80 MHz
   counter with PPS and `INTn`. The crystal is then measured against the TCXO continuously, so
   GPS holdover stops coasting on a frozen frequency estimate: the crystal's thermal drift is
-  observed live, and the TCXO's own residual error is learned against GPS per 0.5 °C of its die
-  temperature while locked (persisted in NVS, at most one ~1.5 KB write per hour). Holdover
-  dispersion then grows at the learned residual (floored at 0.05 ppm) instead of quadratically,
-  and the holdover budget stretches from 1 h to ~55 h (72 h cap; the 10 ms dispersion ceiling governs). The TCXO also flywheels the PPS while
+  observed live. The DS3231 retunes only when its quarter-degree temperature reading changes, so
+  its own error against GPS is a sawtooth: it drifts across each quarter degree and jumps at
+  the edges. The error at both edges of every quarter degree is learned while locked, with how
+  much of a ratio change inside a step is the crystal's (persisted in NVS, at most one ~3 KB
+  write per hour). In holdover the rate is tracked from the last GPS rate inside a step and
+  re-anchored on a learned edge at each crossing. A stray edge on the 32K input is counted
+  out instead of restarting the measurement. Holdover dispersion then grows at the learned
+  residual (floored at 0.15 ppm, 0.5 ppm past a crossing not yet learned) instead of quadratically,
+  and the holdover budget stretches from 1 h to ~18 h (72 h cap; the 10 ms dispersion ceiling governs). The TCXO also flywheels the PPS while
   locked: served anchors sit at a smoothed pulse position (~30 s averaging), so served phase
   carries ~1.5 ns of receiver jitter instead of each pulse's ~10 ns; the filter stands down by
   itself during fast temperature ramps. Skip the part entirely and nothing changes: all three
@@ -494,7 +499,9 @@ retry backs off 1 s, 2 s, then 4 s rather than waiting 4 s to notice.
 | `ntp_rtc_present` | DS3231 fitted and answering (-1 = not configured) |
 | `ntp_rtc_temp_celsius` | DS3231 die temperature |
 | `ntp_tcxo_err_ppm` | Measured TCXO error against GPS |
-| `ntp_tcxo_residual_ppm` | Error of the learned TCXO correction; holdover dispersion grows at this rate |
+| `ntp_tcxo_residual_ppm` | Error of the learned TCXO model; holdover dispersion grows at this rate or its floor |
+| `ntp_tcxo_from` / `ntp_tcxo_edges` / `ntp_tcxo_k` | What the holdover rate rests on (0 unlearned crossing, 1 tracking, 2 learned edge), edges learned, crystal share of in-step drift |
+| `ntp_tcxo_slips_total` / `ntp_tcxo_bad_spacing_total` | Stray 32K edges counted out / capture spacings refused |
 | `ntp_pps_vs_tcxo_ns` / `_rms_ns` | Each PPS against the TCXO tick stream: pulse quality with no local oscillator in the loop |
 
 **Pull only:** the clock exposes state and never ships it, so there is no broker, no outbound
