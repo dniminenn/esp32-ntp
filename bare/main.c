@@ -272,8 +272,8 @@ static int stats_text2(char* buf, int max) {
   const struct tcxo_stats* t = tcxo_get_stats();
   const struct tcxo_table* tb = tcxo_get_table();
   const struct rtc_stats* r = rtc_get_stats();
-  int bins = 0;
-  for (int i = 0; i < TCXO_BINS; i++) bins += tb->bin_n[i] >= 32;
+  int edges = 0;
+  for (int i = 0; i < TCXO_BINS; i++) edges += (tb->hi_n[i] != 0) + (tb->lo_n[i] != 0);
   ob_kv(&o, "locked", clk_valid());
   ob_kv(&o, "holdover", holdover);
   ob_kv(&o, "coast_s", clk_coast_s());
@@ -282,14 +282,19 @@ static int stats_text2(char* buf, int max) {
   ob_kv(&o, "tcxo_valid", t->ratio_valid);
   ob_kv(&o, "tcxo_hold_ok", t->hold_ok);
   ob_kv(&o, "tcxo_from", t->from);
-  ob_kv(&o, "tcxo_bin_ppt", t->bin_ppt);
-  ob_kv(&o, "tcxo_bin_n", t->bin_n);
+  ob_kv(&o, "tcxo_hi_ppt", t->hi_ppt);
+  ob_kv(&o, "tcxo_hi_n", t->hi_n);
+  ob_kv(&o, "tcxo_lo_ppt", t->lo_ppt);
+  ob_kv(&o, "tcxo_lo_n", t->lo_n);
+  ob_kv(&o, "tcxo_k_ppm", t->k_ppm);
+  ob_kv(&o, "tcxo_step_err_ppt", t->step_err_ppt);
+  ob_kv(&o, "tcxo_track_err_ppt", t->track_err_ppt);
   ob_kv(&o, "tcxo_xtal_ppt", t->xtal_ppt);
   ob_kv(&o, "tcxo_err_ppt", t->err_ppt);
   ob_kv(&o, "tcxo_resid_ppt", t->resid_ppt);
   ob_kv(&o, "tcxo_samples", tb->global_n);
   ob_kv(&o, "tcxo_global_ppt", tb->global_ppt);
-  ob_kv(&o, "tcxo_bins", bins);
+  ob_kv(&o, "tcxo_edges", edges);
   ob_kv(&o, "tcxo_bad_spacing", t->bad_spacing);
   ob_kv(&o, "rtc_present", r->present);
   ob_kv(&o, "rtc_temp_fresh", r->temp_fresh);
@@ -499,6 +504,8 @@ static void status_line(void) {
 
 /* Holdover rules, as the ESP-IDF firmware has them: with a learned TCXO up to
  * 72 h, on the bare crystal one hour, and never past 10 ms of predicted error. */
+static int64_t grow_ps, grown_s; /* holdover: error allowed for so far, and up to which second */
+
 static void discipline_second(void) {
   const struct rtc_stats* r = rtc_get_stats();
   const struct tcxo_stats* t = tcxo_get_stats();
@@ -512,17 +519,20 @@ static void discipline_second(void) {
   if (since < 3) {
     holdover = 0;
     disp_ns = base;
+    grow_ps = grown_s = 0;
     return;
   }
   holdover = 1;
-  int64_t grow_ps, limit;
+  /* each second adds what the rate could have been wrong by during it */
+  int64_t limit, was = grown_s;
+  grown_s = since;
   if (hold) {
-    int64_t floor_ppt = t->from == TCXO_FROM_BIN ? 50000 : 500000;
-    grow_ps = (t->resid_ppt > floor_ppt ? t->resid_ppt : floor_ppt) * since;
+    int64_t floor_ppt = t->from == TCXO_FROM_FREE ? 500000 : 150000;
+    grow_ps += (t->resid_ppt > floor_ppt ? t->resid_ppt : floor_ppt) * (since - was);
     limit = 72 * 3600;
   } else {
     /* 0.5 ppm per hour of drift, the fit lagging it by half its window */
-    grow_ps = 139 * (FIT_N / 2) * since + 69 * since * since;
+    grow_ps += 139 * (FIT_N / 2) * (since - was) + 69 * (since * since - was * was);
     limit = 3600;
   }
   disp_ns = base + grow_ps / 1000;

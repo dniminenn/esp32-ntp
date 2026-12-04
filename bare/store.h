@@ -5,7 +5,7 @@
 #include <stdint.h>
 
 #define STORE_ADDR 0x1FE000u /* the last two sectors of the app partition */
-#define STORE_MAGIC 0x314C4254u /* "TBL1" */
+#define STORE_MAGIC 0x324C4254u /* "TBL2" */
 #define STORE_PERIOD_S 3600
 #define STORE_MIN_NEW 300 /* learning samples since the last save */
 

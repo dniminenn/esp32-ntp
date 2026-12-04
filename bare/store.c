@@ -3,12 +3,14 @@
 #include "config.h"
 #include "flash.h"
 #include "tcxo.h"
+#include <stddef.h>
 #include <string.h>
 
 struct hdr { uint32_t magic, seq, len, crc; };
 #define IMG_LEN (sizeof(struct hdr) + sizeof(struct tcxo_table))
 #define IMG_CHUNKS ((IMG_LEN + FL_CHUNK - 1) / FL_CHUNK)
-_Static_assert(sizeof(struct tcxo_table) == TCXO_BINS * 6 + 8, "table layout is the file format");
+_Static_assert(sizeof(struct tcxo_table) == TCXO_BINS * 6 + 24 && offsetof(struct tcxo_table, global_n) == TCXO_BINS * 6 + 20,
+               "table layout is the file format");
 _Static_assert(IMG_LEN <= FL_SECTOR, "one sector a copy");
 
 enum { S_IDLE, S_ERASE, S_PROG, S_VERIFY };
@@ -84,7 +86,7 @@ static void done(int ok) {
   if (ok) {
     st.seq++;
     st.saves++;
-    memcpy(&saved_n, img + sizeof(struct hdr) + TCXO_BINS * 6 + 4, 4);
+    memcpy(&saved_n, img + sizeof(struct hdr) + offsetof(struct tcxo_table, global_n), 4);
   } else {
     st.errors++;
     slot = !slot; /* the good copy is still the other one */
