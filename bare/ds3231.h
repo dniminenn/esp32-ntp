@@ -6,7 +6,7 @@
 
 struct rtc_stats {
   uint8_t present;
-  uint8_t temp_fresh;  /* read within the last five minutes */
+  uint8_t temp_fresh;  /* read within the last few seconds */
   int16_t temp_q4;     /* die temperature, quarter degrees C */
   int32_t offset_s;    /* RTC minus GPS at the last comparison */
   uint32_t writes, errors;

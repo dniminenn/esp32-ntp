@@ -1,10 +1,11 @@
 // SPDX-License-Identifier: Unlicense
 // DS3231 32 kHz output as a holdover reference, with its error against GPS
-// learned per half degree of die temperature. Integer arithmetic only.
+// learned per quarter degree of die temperature, the step the chip itself
+// retunes in. Integer arithmetic only.
 #pragma once
 #include <stdint.h>
 
-#define TCXO_BINS 250          /* -40..85 C in 0.5 C steps */
+#define TCXO_BINS 500           /* -40..85 C in 0.25 C steps */
 #define TCXO_EVENT_TICKS 625000 /* 256 cycles of 32768 Hz at 80 MHz */
 
 /* what survives a restart; ppt is parts in 10^12, TCXO fast is positive */
@@ -15,13 +16,17 @@ struct tcxo_table {
   uint32_t global_n;
 };
 
+enum { TCXO_FROM_GLOBAL, TCXO_FROM_NEAR, TCXO_FROM_BIN };
+
 struct tcxo_stats {
   uint8_t ratio_valid; /* 32 kHz flowing and the crystal measured against it */
   uint8_t hold_ok;     /* a holdover rate is available */
-  uint8_t from_bin;    /* its correction came from a learned temperature bin */
+  uint8_t from;        /* where this second's correction came from */
   int32_t xtal_ppt;    /* crystal against the TCXO */
   int32_t err_ppt;     /* TCXO against GPS, newest */
-  int32_t resid_ppt;   /* how far the correction has been from that */
+  int32_t resid_ppt;   /* how far the corrected TCXO has been from GPS */
+  int32_t bin_ppt;     /* the bin for the present temperature */
+  uint16_t bin_n;
   uint32_t bad_spacing;
 };
 

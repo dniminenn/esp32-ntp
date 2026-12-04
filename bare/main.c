@@ -3,11 +3,14 @@
 // interrupt edge; the loop only decides which edge belongs to which frame.
 #include "clock.h"
 #include "config.h"
+#include "disp.h"
 #include "ds3231.h"
 #include "hw.h"
 #include "lib.h"
 #include "nmea.h"
 #include "proto.h"
+#include "store.h"
+#include "flash.h"
 #include "tcxo.h"
 #include "w5.h"
 #include <string.h>
@@ -278,7 +281,9 @@ static int stats_text2(char* buf, int max) {
   ob_kv(&o, "root_disp_us", disp_ns / 1000);
   ob_kv(&o, "tcxo_valid", t->ratio_valid);
   ob_kv(&o, "tcxo_hold_ok", t->hold_ok);
-  ob_kv(&o, "tcxo_from_bin", t->from_bin);
+  ob_kv(&o, "tcxo_from", t->from);
+  ob_kv(&o, "tcxo_bin_ppt", t->bin_ppt);
+  ob_kv(&o, "tcxo_bin_n", t->bin_n);
   ob_kv(&o, "tcxo_xtal_ppt", t->xtal_ppt);
   ob_kv(&o, "tcxo_err_ppt", t->err_ppt);
   ob_kv(&o, "tcxo_resid_ppt", t->resid_ppt);
@@ -292,6 +297,13 @@ static int stats_text2(char* buf, int max) {
   ob_kv(&o, "rtc_offset_s", r->offset_s);
   ob_kv(&o, "rtc_writes", r->writes);
   ob_kv(&o, "rtc_errors", r->errors);
+  const struct store_stats* ss = store_get_stats();
+  ob_kv(&o, "store_ready", ss->ready);
+  ob_kv(&o, "store_loaded", ss->loaded);
+  ob_kv(&o, "store_seq", ss->seq);
+  ob_kv(&o, "store_saves", ss->saves);
+  ob_kv(&o, "store_errors", ss->errors);
+  ob_kv(&o, "flash_id", fl_id());
   return (int)(o.p - buf);
 }
 
@@ -300,7 +312,8 @@ static int stats_text2(char* buf, int max) {
  * "z" zero them, "c <rx_ns> <tx_ns>" set the calibration until the next
  * reset, "m <0|1>" measured or predicted transmit times, "d" the send log,
  * "b" the same after a burst of sends, "h <s>" ignore GPS pulses for s
- * seconds. */
+ * seconds, "w" save the learned table now, "D <0|1|2>" blank, run or
+ * freeze the display. */
 static void debug(const struct udp_in* u) {
   static char text[1400];
   struct txr r;
@@ -317,6 +330,13 @@ static void debug(const struct udp_in* u) {
     int32_t a;
     if (parse_int(s + 1, e, &a) && a >= 0 && a <= 86400) pps_ignore_s = (uint32_t)a;
   }
+  if (cmd == 'w') store_request();
+#if CFG_DISPLAY
+  if (cmd == 'D') {
+    int32_t a;
+    if (parse_int(s + 1, e, &a)) disp_enable(a);
+  }
+#endif
   if (cmd == 'm') {
     int32_t a;
     if (parse_int(s + 1, e, &a)) use_pred = a != 0;
@@ -497,7 +517,7 @@ static void discipline_second(void) {
   holdover = 1;
   int64_t grow_ps, limit;
   if (hold) {
-    int64_t floor_ppt = t->from_bin ? 50000 : 500000;
+    int64_t floor_ppt = t->from == TCXO_FROM_BIN ? 50000 : 500000;
     grow_ps = (t->resid_ppt > floor_ppt ? t->resid_ppt : floor_ppt) * since;
     limit = 72 * 3600;
   } else {
@@ -538,7 +558,11 @@ void bare_main(void) {
   /* the software captures above used the channel the 32 kHz gets now */
   hw_tcxo_begin();
   tcxo_init();
+  store_init();
   rtc_init();
+#if CFG_DISPLAY
+  disp_init(ccount());
+#endif
 
   uint32_t t_feed = ccount(), t_sec = t_feed, t_mid = 0;
   uint32_t rmc_sec = 0, mid_sec = 0;
@@ -547,11 +571,10 @@ void bare_main(void) {
     uint32_t now = ccount();
     if ((uint32_t)(now - t_feed) > TICK_HZ / 8) { wdt_feed(); t_feed = now; }
 
-    if (pps_ignore_s && pps_pending()) pps_take();
     if (pps_pending()) {
-      uint32_t before = clk_get_stats()->pulses;
+      uint32_t cap = pps_take(), before = clk_get_stats()->pulses;
       /* the sentence before a pulse names the second that pulse ended */
-      clk_pulse(pps_take(), rmc_fresh, rmc_sec + 1);
+      if (!pps_ignore_s) clk_pulse(cap, rmc_fresh, rmc_sec + 1);
       rmc_fresh = 0;
       if (clk_get_stats()->pulses != before && clk_fit_full()) {
         /* the RTC is set and checked against whole seconds of GPS time */
@@ -564,6 +587,10 @@ void bare_main(void) {
     if (mid_due && (int32_t)(now - t_mid) >= 0) { mid_due = 0; rtc_mid(mid_sec); }
     if (tcxo_pending()) tcxo_event(tcxo_take());
     rtc_step();
+    store_step(now);
+#if CFG_DISPLAY
+    disp_step(now, now + cc2cap);
+#endif
 
     for (int c; (c = gps_getc()) >= 0;)
       if (nmea_feed((char)c, &rmc_sec)) rmc_fresh = 1;
@@ -574,6 +601,7 @@ void bare_main(void) {
       if (pps_ignore_s) pps_ignore_s--;
       discipline_second();
       rtc_second();
+      store_second();
       net_second();
       if (st.up % 10 == 0) status_line();
     }

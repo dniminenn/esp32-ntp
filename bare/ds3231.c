@@ -195,11 +195,10 @@ void rtc_second(void) {
   secs++;
   since_write++;
   if (temp_age < 100000) temp_age++;
-  st.temp_fresh = st.present && temp_age < 300;
-  if (secs % 10 == 0) {
-    if (!st.present) want_cs = 1;
-    else want_temp = 1;
-  }
+  st.temp_fresh = st.present && temp_age < 5;
+  /* the chip retunes itself when this changes, so follow it closely */
+  if (st.present) want_temp = 1;
+  else if (secs % 10 == 0) want_cs = 1;
   if (secs % 60 == 30) want_time_rd = 1;
 }
 

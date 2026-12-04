@@ -40,6 +40,7 @@
 #define SIG_HSPID_OUT 10
 #define SIG_VSPICLK_OUT 63
 #define SIG_VSPID_OUT 65
+#define SIG_VSPICS0_OUT 68
 #define SIG_PWM0_CAP0_IN 109
 #define SIG_PWM0_CAP1_IN 110
 #define SIG_U2RXD_IN 198
@@ -75,7 +76,9 @@
 /* SPI */
 #define SPI2_BASE 0x3FF64000
 #define SPI3_BASE 0x3FF65000
+#define SPI1_BASE 0x3FF42000 /* the board's flash */
 #define SPI_CMD(b) REG((b) + 0x00)
+#define SPI_ADDR(b) REG((b) + 0x04)
 #define SPI_CTRL(b) REG((b) + 0x08)
 #define SPI_CTRL2(b) REG((b) + 0x14)
 #define SPI_CLOCK(b) REG((b) + 0x18)
@@ -91,6 +94,10 @@
 #define SPI_USER_DOUTDIN BIT(0)
 #define SPI_USER_MOSI BIT(27)
 #define SPI_USER_MISO BIT(28)
+#define SPI_USER_ADDR BIT(30)
+#define SPI_USER_COMMAND BIT(31)
+#define SPI_USER_CS_HOLD BIT(4)
+#define SPI_USER_CS_SETUP BIT(5)
 
 /* MCPWM0 capture: a free-running 32-bit counter on the 80 MHz APB clock */
 #define PWM0_BASE 0x3FF5E000

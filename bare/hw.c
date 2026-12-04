@@ -105,6 +105,33 @@ uint32_t w5_fire_send(uint32_t x) {
   return r;
 }
 
+/* SPI3 master, mode 0, 10 MHz, write only, chip select by the peripheral */
+void disp_hw_init(void) {
+  DPORT_PERIP_CLK_EN |= PERIP_SPI3;
+  DPORT_PERIP_RST_EN |= PERIP_SPI3;
+  DPORT_PERIP_RST_EN &= ~PERIP_SPI3;
+  SPI_SLAVE(SPI3_BASE) = 0;
+  SPI_CTRL(SPI3_BASE) = 0;
+  SPI_CTRL2(SPI3_BASE) = 1u << 4;
+  SPI_USER1(SPI3_BASE) = 0;
+  SPI_USER2(SPI3_BASE) = 0;
+  SPI_PIN(SPI3_BASE) = 6;
+  SPI_CLOCK(SPI3_BASE) = (7u << 12) | (3u << 6) | 7u;
+  SPI_USER(SPI3_BASE) = SPI_USER_MOSI | SPI_USER_CS_SETUP | SPI_USER_CS_HOLD;
+  SPI_MOSI_DLEN(SPI3_BASE) = 63;
+  pin_out(PIN_DISP_CS, SIG_VSPICS0_OUT);
+  pin_out(PIN_DISP_SCLK, SIG_VSPICLK_OUT);
+  pin_out(PIN_DISP_MOSI, SIG_VSPID_OUT);
+}
+
+int disp_hw_busy(void) { return (SPI_CMD(SPI3_BASE) & SPI_CMD_USR) != 0; }
+
+void disp_hw_send(const uint8_t f[8]) {
+  SPI_W(SPI3_BASE, 0) = f[0] | (uint32_t)f[1] << 8 | (uint32_t)f[2] << 16 | (uint32_t)f[3] << 24;
+  SPI_W(SPI3_BASE, 1) = f[4] | (uint32_t)f[5] << 8 | (uint32_t)f[6] << 16 | (uint32_t)f[7] << 24;
+  SPI_CMD(SPI3_BASE) = SPI_CMD_USR;
+}
+
 void hw_tcxo_begin(void) {
   /* open-drain output: needs the pull-up. Falling edges, every 256th: the
    * register holds half the divisor. */

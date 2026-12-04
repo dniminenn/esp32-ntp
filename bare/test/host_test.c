@@ -5,6 +5,9 @@
 #include "nmea.h"
 #include "proto.h"
 #include "tcxo.h"
+#include "store.h"
+#include "flash.h"
+#include "disp.h"
 #include <assert.h>
 #include <math.h>
 #include <stdio.h>
@@ -180,14 +183,213 @@ static void test_tcxo(void) {
   }
   const struct tcxo_stats* t = tcxo_get_stats();
   printf("tcxo err %d ppt (want 1500000), resid %d, xtal %d ppt\n", t->err_ppt, t->resid_ppt, t->xtal_ppt);
-  assert(t->ratio_valid && t->hold_ok && t->from_bin && t->bad_spacing == 0);
+  assert(t->ratio_valid && t->hold_ok && t->from == TCXO_FROM_BIN && t->bad_spacing == 0);
   assert(abs(t->err_ppt - 1500000) < 3000);
   assert(llabs(tcxo_hold_rate_q16() - fit_q16) < 80 * 65536 / 1000); /* 1 ppb */
-  assert(tcxo_get_table()->global_n == 180 && tcxo_get_table()->bin_n[130] == 180);
+  assert(tcxo_get_table()->global_n == 180 && tcxo_get_table()->bin_n[260] == 180);
   /* a different divisor is refused, not mistaken for a frequency */
   uint32_t c = 777;
   for (int i = 0; i < 10; i++) { tcxo_event(c); c += 1245117; }
   assert(tcxo_get_stats()->bad_spacing > 0 && !tcxo_get_stats()->ratio_valid);
+}
+
+/* The DS3231 retunes when its temperature reading moves a quarter degree.
+ * Learned per quarter degree, holdover follows it through the change. */
+static void test_tcxo_retune(void) {
+  memset(tcxo_get_table(), 0, sizeof(struct tcxo_table));
+  tcxo_init();
+  long double rate = TICK_HZ * (1.0L - 20.76e-6L);
+  int64_t fit_q16 = (int64_t)(rate * 65536.0L);
+  long double ev = 999.0L, now = 0, err_ns = 0, worst = 0;
+  for (int sec = 0; sec < 900; sec++) {
+    int warm = sec < 500 ? (sec / 150) & 1 : ((sec - 500) / 40) & 1;
+    long double et = warm ? 0.17e-6L : 0.32e-6L;
+    long double period = 256.0L / (32768.0L * (1.0L + et)) * rate;
+    now += rate;
+    for (; ev < now; ev += period) tcxo_event((uint32_t)(uint64_t)floorl(ev));
+    tcxo_second(sec < 500 ? fit_q16 : 0, 1, warm ? 25 : 24);
+    if (sec >= 500) {
+      assert(tcxo_get_stats()->hold_ok);
+      err_ns += ((long double)tcxo_hold_rate_q16() / 65536.0L - rate) / rate * 1e9L;
+      if (fabsl(err_ns) > worst) worst = fabsl(err_ns);
+    }
+  }
+  const struct tcxo_table* tb = tcxo_get_table();
+  printf("tcxo retune: bins %d and %d ppt, 400 s holdover through 10 retunes: worst %.1f ns\n",
+         tb->bin_ppt[184], tb->bin_ppt[185], (double)worst);
+  assert(abs(tb->bin_ppt[184] - 320000) < 3000 && abs(tb->bin_ppt[185] - 170000) < 3000);
+  assert(worst < 100.0);
+}
+
+/* A flash chip in memory: programming can only clear bits. */
+static uint8_t fake[2 * FL_SECTOR];
+static int fake_ops, fake_fail_after = -1;
+int fl_init(uint32_t base, uint32_t size) { assert(base == STORE_ADDR && size == sizeof fake); return 1; }
+uint32_t fl_id(void) { return 0x1640ef; }
+int fl_busy(void) { return 0; }
+void fl_read(uint32_t addr, uint8_t* buf, uint32_t n) { memcpy(buf, fake + (addr - STORE_ADDR), n); }
+void fl_erase_sector(uint32_t addr) {
+  if (fake_fail_after >= 0 && fake_ops++ >= fake_fail_after) return;
+  memset(fake + (addr - STORE_ADDR), 0xFF, FL_SECTOR);
+}
+void fl_program(uint32_t addr, const uint8_t* buf, uint32_t n) {
+  assert(n <= FL_CHUNK && (addr & 255) + n <= 256);
+  if (fake_fail_after >= 0 && fake_ops++ >= fake_fail_after) return;
+  for (uint32_t i = 0; i < n; i++) fake[addr - STORE_ADDR + i] &= buf[i];
+}
+
+static void store_run(void) {
+  uint32_t t = 0;
+  store_second();
+  for (int i = 0; i < 1000 && store_get_stats()->busy; i++) store_step(t += TICK_HZ / 1000);
+  assert(!store_get_stats()->busy);
+}
+
+static void test_store(void) {
+  struct tcxo_table* tb = tcxo_get_table();
+  memset(fake, 0xFF, sizeof fake);
+  memset(tb, 0, sizeof *tb);
+  store_init();
+  assert(store_get_stats()->ready && !store_get_stats()->loaded);
+  /* nothing learned: nothing written, even when asked */
+  store_request(); store_run();
+  assert(store_get_stats()->saves == 0 && fake[0] == 0xFF);
+  tb->bin_ppt[184] = 320000; tb->bin_n[184] = 40; tb->global_ppt = 300000; tb->global_n = 50;
+  store_request(); store_run();
+  assert(store_get_stats()->saves == 1 && store_get_stats()->seq == 1);
+  /* not again until the hour is up and enough is new */
+  tb->global_n += STORE_MIN_NEW;
+  for (int i = 0; i < STORE_PERIOD_S - 2; i++) store_run();
+  assert(store_get_stats()->saves == 1);
+  tb->bin_ppt[185] = 170000;
+  store_run(); store_run();
+  assert(store_get_stats()->saves == 2 && store_get_stats()->seq == 2);
+  /* the two copies are in different sectors */
+  assert(fake[0] != 0xFF && fake[FL_SECTOR] != 0xFF);
+  memset(tb, 0, sizeof *tb);
+  store_init();
+  assert(store_get_stats()->loaded && store_get_stats()->seq == 2 && tb->bin_ppt[185] == 170000 &&
+         tb->global_n == 50 + STORE_MIN_NEW);
+  /* a write cut short leaves the older copy to restore from */
+  tb->bin_ppt[185] = 1; tb->global_n++;
+  fake_ops = 0; fake_fail_after = 20;
+  store_request(); store_run();
+  fake_fail_after = -1;
+  assert(store_get_stats()->errors == 1 && store_get_stats()->saves == 0);
+  memset(tb, 0, sizeof *tb);
+  store_init();
+  assert(store_get_stats()->loaded && store_get_stats()->seq == 2 && tb->bin_ppt[185] == 170000);
+  /* and the next save goes over the torn copy, not the good one */
+  tb->bin_ppt[185] = 2; tb->global_n++;
+  store_request(); store_run();
+  assert(store_get_stats()->saves == 1 && store_get_stats()->seq == 3);
+  memset(tb, 0, sizeof *tb);
+  store_init();
+  assert(store_get_stats()->seq == 3 && tb->bin_ppt[185] == 2);
+  /* one flipped bit is caught */
+  fake[(store_get_stats()->seq & 1 ? 0 : FL_SECTOR) + 100] ^= 4;
+  memset(tb, 0, sizeof *tb);
+  store_init();
+  assert(store_get_stats()->loaded && store_get_stats()->seq == 2 && tb->bin_ppt[185] == 170000);
+  assert(store_crc32((const uint8_t*)"123456789", 9) == 0xCBF43926u);
+}
+
+/* The chain of four MAX7219s as the wire sees it. */
+static uint8_t chip_reg[4][16];
+static int disp_frames;
+void disp_hw_init(void) {}
+int disp_hw_busy(void) { return 0; }
+void disp_hw_send(const uint8_t f[8]) {
+  for (int i = 0; i < 4; i++) chip_reg[i][f[2 * i] & 15] = f[2 * i + 1];
+  disp_frames++;
+}
+
+/* The ESP-IDF firmware's Max7219Chain::setColumn and flush, transcribed. */
+static uint8_t ref_rev(uint8_t b) {
+  b = (uint8_t)((b & 0xF0) >> 4 | (b & 0x0F) << 4);
+  b = (uint8_t)((b & 0xCC) >> 2 | (b & 0x33) << 2);
+  return (uint8_t)((b & 0xAA) >> 1 | (b & 0x55) << 1);
+}
+static void ref_frames(const uint8_t scr[32], uint8_t out[8][4]) {
+  uint8_t shadow[32] = {0};
+  for (int col = 0; col < 32; col++) {
+    int dev = 3 - col / 8, cid = 7 - col % 8;
+    for (int row = 0; row < 8; row++)
+      if ((scr[col] >> (7 - row)) & 1) shadow[dev * 8 + row] |= (uint8_t)(1 << cid);
+  }
+  for (int row = 0; row < 8; row++)
+    for (int i = 0; i < 4; i++) out[row][i] = ref_rev(shadow[i * 8 + row]);
+}
+/* MatrixDisplay::drawTime and drawTopRowFromCentiseconds, transcribed. */
+static void ref_screen(uint8_t scr[32], int h, int m, int s, uint32_t cs) {
+  static const uint8_t f[10][3] = {{0x1F, 0x11, 0x1F}, {0x00, 0x1F, 0x00}, {0x1D, 0x15, 0x17},
+      {0x11, 0x15, 0x1F}, {0x07, 0x04, 0x1F}, {0x17, 0x15, 0x1D}, {0x1F, 0x15, 0x1D},
+      {0x01, 0x01, 0x1F}, {0x1F, 0x15, 0x1F}, {0x17, 0x15, 0x1F}};
+  int d[6] = {h / 10, h % 10, m / 10, m % 10, s / 10, s % 10}, col = 2, k = 0;
+  memset(scr, 0, 32);
+  for (int g = 0; g < 3; g++) {
+    for (int j = 0; j < 2; j++, k++, col += 4)
+      for (int i = 0; i < 3; i++) scr[col + i] = (uint8_t)(f[d[k]][i] << 2);
+    if (g < 2) { scr[col] = 0x14 << 1; col += 2; }
+  }
+  for (int c = 0; c < 32; c++) scr[c] = (uint8_t)((scr[c] & 0xFE) | ((cs >> (31 - c)) & 1));
+}
+
+static void test_disp(void) {
+  int h, m, s;
+  /* Atlantic time: UTC-4, UTC-3 between the two changes */
+  disp_local(civil_to_ntp(2026, 12, 4, 4, 30, 9), &h, &m, &s);
+  assert(h == 0 && m == 30 && s == 9);
+  disp_local(civil_to_ntp(2026, 3, 8, 5, 59, 59), &h, &m, &s);
+  assert(h == 1 && m == 59 && s == 59);
+  disp_local(civil_to_ntp(2026, 3, 8, 6, 0, 0), &h, &m, &s);
+  assert(h == 3 && m == 0);
+  disp_local(civil_to_ntp(2026, 11, 1, 4, 59, 59), &h, &m, &s);
+  assert(h == 1 && m == 59);
+  disp_local(civil_to_ntp(2026, 11, 1, 5, 0, 0), &h, &m, &s);
+  assert(h == 1 && m == 0);
+  disp_local(civil_to_ntp(2027, 3, 14, 6, 0, 0), &h, &m, &s);
+  assert(h == 3);
+  disp_local(civil_to_ntp(2027, 7, 1, 2, 0, 0), &h, &m, &s);
+  assert(h == 23);
+
+  /* every frame the old firmware would have put on the wire, bit for bit */
+  static const int times[][3] = {{0, 0, 0}, {12, 34, 56}, {23, 59, 59}, {8, 17, 40}, {19, 26, 3}};
+  for (unsigned t = 0; t < sizeof times / sizeof times[0]; t++) {
+    uint32_t cs = 0x9E3779B9u * (t + 1);
+    uint8_t scr[32], want[8][4], got[4];
+    ref_screen(scr, times[t][0], times[t][1], times[t][2], cs);
+    ref_frames(scr, want);
+    disp_draw_time(times[t][0], times[t][1], times[t][2]);
+    disp_draw_top(cs);
+    for (int row = 0; row < 8; row++) {
+      disp_row(row, got);
+      assert(memcmp(got, want[row], 4) == 0);
+    }
+  }
+
+  /* through the loop: set-up frames, then the time, then only what changed */
+  clk_init();
+  long double rate = TICK_HZ, tick = 1000;
+  uint32_t sec0 = civil_to_ntp(2026, 12, 4, 16, 20, 0);
+  for (int k = 0; k < 12; k++, tick += rate) clk_pulse((uint32_t)tick, 1, sec0 + k);
+  assert(clk_valid());
+  uint32_t now = (uint32_t)tick - TICK_HZ / 2; /* half a second after the last pulse */
+  disp_init(now);
+  memset(chip_reg, 0xEE, sizeof chip_reg);
+  for (int i = 0; i < 4000; i++) disp_step(now += 2000, now + 2000);
+  for (int i = 0; i < 4; i++)
+    assert(chip_reg[i][0x0C] == 1 && chip_reg[i][0x0A] == 1 && chip_reg[i][0x09] == 0 &&
+           chip_reg[i][0x0B] == 7 && chip_reg[i][0x0F] == 0);
+  uint8_t scr[32], want[8][4];
+  ref_screen(scr, 12, 20, 11, 10); /* 16:20:11 UTC, ten hundredths in */
+  ref_frames(scr, want);
+  for (int row = 0; row < 8; row++)
+    for (int i = 0; i < 4; i++) assert(chip_reg[i][1 + row] == want[row][i]);
+  /* between seconds only the top row is rewritten: one frame a hundredth */
+  disp_frames = 0;
+  for (int i = 0; i < 8000; i++) disp_step(now += 2000, now + 2000);
+  assert(disp_frames == 20);
 }
 
 static void test_civil(void) {
@@ -300,6 +502,9 @@ int main(void) {
   test_clock();
   test_coast();
   test_tcxo();
+  test_tcxo_retune();
+  test_store();
+  test_disp();
   test_civil();
   test_nmea();
   test_proto();
