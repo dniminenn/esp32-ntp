@@ -34,6 +34,7 @@ private:
   int hdrEnd;
   int contentLen;
   int64_t reqStartUs;
+  int64_t drainDeadlineUs;   // W5500: non-zero while the last chunk awaits SENDOK
 
   void handleConnection();
   bool tryStartListener();
@@ -42,6 +43,7 @@ private:
   void sendAll(const char* data, int len);
   void sendStatus(const char* status, const char* ctype, const char* body);
   void closeConn();
+  void disconnectBeforeRestart();
   void sendMetrics();
   void sendConfigPage(const char* notice);
   void renderSection(char** pp, char* end, bool advanced);
