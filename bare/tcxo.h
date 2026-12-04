@@ -8,7 +8,8 @@
 #include <stdint.h>
 
 #define TCXO_BINS 500           /* -40..85 C in 0.25 C steps */
-#define TCXO_EVENT_TICKS 625000 /* 256 cycles of 32768 Hz at 80 MHz */
+#define TCXO_EVENT_CYCLES 256   /* 32 kHz cycles between captures */
+#define TCXO_EVENT_TICKS 625000 /* which is this long at 80 MHz */
 #define TCXO_EDGE_PPT 500       /* unit of the stored edge errors */
 
 /* what survives a restart; TCXO fast is positive */
@@ -40,7 +41,10 @@ struct tcxo_stats {
   int32_t step_err_ppt;  /* how far learned edges have been from GPS */
   int32_t track_err_ppt; /* and the tracking inside a step */
   int32_t resid_ppt;     /* the larger of the two */
-  uint32_t bad_spacing;
+  uint32_t slips;        /* spacings a few whole cycles off, accounted for */
+  uint32_t bad_spacing;  /* spacings refused: the measurement started over */
+  int32_t bad_off;       /* the last refused spacing: ticks off, */
+  uint32_t bad_n;        /* over this many events */
 };
 
 void tcxo_init(void);

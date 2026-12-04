@@ -295,7 +295,10 @@ static int stats_text2(char* buf, int max) {
   ob_kv(&o, "tcxo_samples", tb->global_n);
   ob_kv(&o, "tcxo_global_ppt", tb->global_ppt);
   ob_kv(&o, "tcxo_edges", edges);
+  ob_kv(&o, "tcxo_slips", t->slips);
   ob_kv(&o, "tcxo_bad_spacing", t->bad_spacing);
+  ob_kv(&o, "tcxo_bad_off", t->bad_off);
+  ob_kv(&o, "tcxo_bad_n", t->bad_n);
   ob_kv(&o, "rtc_present", r->present);
   ob_kv(&o, "rtc_temp_fresh", r->temp_fresh);
   ob_kv(&o, "rtc_temp_mc", (int64_t)r->temp_q4 * 250);

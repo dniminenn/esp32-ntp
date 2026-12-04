@@ -191,7 +191,7 @@ static void test_tcxo(void) {
   assert(tcxo_get_table()->global_n == 180);
   /* a different divisor is refused, not mistaken for a frequency */
   uint32_t c = 777;
-  for (int i = 0; i < 10; i++) { tcxo_event(c); c += 1245117; }
+  for (int i = 0; i < 10; i++) { tcxo_event(c); c += 1246117; }
   assert(tcxo_get_stats()->bad_spacing > 0 && !tcxo_get_stats()->ratio_valid);
   /* and the rate it had is kept through the gap */
   tcxo_second(0, 1, 100);
@@ -218,6 +218,7 @@ static void saw_run(struct saw* w, int seconds, long double t_start, long double
     w->now += rate;
     for (; w->ev < w->now; w->ev += period) tcxo_event((uint32_t)(uint64_t)floorl(w->ev));
     if (w->glitch && i % 700 == 350) tcxo_event((uint32_t)(uint64_t)floorl(w->ev) - 200000);
+    if (w->glitch && i % 70 == 35) w->ev -= period / 256; /* a stray edge: every capture after it a cycle early */
     tcxo_second(locked ? (int64_t)(rate * 65536.0L) : 0, 1, w->reg);
     if (!locked) {
       assert(tcxo_get_stats()->hold_ok && tcxo_hold_rate_q16());
@@ -250,9 +251,9 @@ static void test_tcxo_sawtooth(void) {
   w.glitch = 1;
   saw_run(&w, 6000, 6.6L, -sl, 0);
   saw_run(&w, 6000, 5.4L, +sl, 0);
-  printf("  3.3 h holdover through 10 retunes: %.1f us, worst rate error %.1f ppb, bad spacings %u\n",
-         (double)(w.err_ns / 1000), (double)w.worst_ppb, t->bad_spacing);
-  assert(t->from == TCXO_FROM_EDGE && t->bad_spacing >= 10);
+  printf("  3.3 h holdover through 10 retunes: %.1f us, worst rate error %.1f ppb, %u slips, %u bad spacings\n",
+         (double)(w.err_ns / 1000), (double)w.worst_ppb, t->slips, t->bad_spacing);
+  assert(t->from == TCXO_FROM_EDGE && t->bad_spacing >= 10 && t->bad_spacing < 30 && t->slips >= 150);
   assert(fabsl(w.err_ns) < 60000 && w.worst_ppb < 25);
   /* colder than ever learned: carried through the retunes, and said so */
   w.err_ns = w.worst_ppb = 0;

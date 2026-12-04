@@ -8,6 +8,7 @@
 #define SPAN_MAX 7200     /* seconds one drift comparison may run: past that it is ageing */
 #define DR_MIN 20000      /* ppt of ratio drift worth learning from */
 #define NOMINAL_Q16 ((int64_t)TICK_HZ << 16)
+#define CYCLE_TICKS (TCXO_EVENT_TICKS / TCXO_EVENT_CYCLES)
 #define Q16_PER_PPM (NOMINAL_Q16 / 1000000)
 #define K_PRIOR_PPM 250000
 #define K_PRIOR_W ((int64_t)DR_MIN * DR_MIN)
@@ -18,7 +19,7 @@ static struct tcxo_stats st;
 static int have_last;
 static uint32_t last_cap;
 static int64_t tick_ext;
-static uint32_t count;
+static uint32_t count; /* 32 kHz cycles */
 
 static struct { int64_t tick; uint32_t count; } ring[RING];
 static int ring_head, ring_n;
@@ -30,6 +31,7 @@ static int have_ref, have_span, span_s, gap_s, clean_run, e_head;
 static int64_t ref_x, ref_r;   /* crystal rate and ratio the holdover rate is tracked from */
 static int64_t span_x, span_r; /* the same pair where this stretch of learning began */
 static int64_t est_x;
+static int drifted; /* the rate has been tracked since GPS last set it */
 static int32_t e_hist[4];
 
 static int32_t to_ppt(int64_t dq) {
@@ -53,7 +55,7 @@ static void k_update(void) {
 void tcxo_init(void) {
   have_last = 0;
   ring_head = ring_n = 0;
-  have_bin = have_ref = have_span = 0;
+  have_bin = have_ref = have_span = drifted = 0;
   settling = step_dir = temp_run = clean_run = e_head = gap_s = 0;
   st.ratio_valid = st.hold_ok = 0;
   st.from = TCXO_FROM_FREE;
@@ -70,19 +72,30 @@ void tcxo_event(uint32_t cap) {
   if (!have_last) { have_last = 1; last_cap = cap; return; }
   uint32_t d = cap - last_cap;
   /* the loop can miss events; their spacing says how many went by */
-  uint32_t n = (d + TCXO_EVENT_TICKS / 2) / TCXO_EVENT_TICKS;
-  int32_t off = (int32_t)(d - n * TCXO_EVENT_TICKS);
-  if (n == 0 || n > 3000 || off > (int32_t)(n * 600) || off < -(int32_t)(n * 600)) {
+  int64_t per_q16 = ratio_q16 ? ratio_q16 >> 7 : (int64_t)TCXO_EVENT_TICKS << 16;
+  uint32_t n = (uint32_t)((((int64_t)d << 16) + per_q16 / 2) / per_q16);
+  int32_t off = (int32_t)(d - (uint32_t)((n * per_q16) >> 16));
+  int32_t tol = ratio_q16 ? 32 + (int32_t)(n / 8) : (int32_t)n * 150;
+  int32_t slip = 0;
+  if (tol < CYCLE_TICKS / 2) {
+    /* a stray edge on the input makes one spacing a whole cycle short */
+    slip = (off * 2 + (off >= 0 ? CYCLE_TICKS : -CYCLE_TICKS)) / (2 * CYCLE_TICKS);
+    off -= slip * TCXO_EVENT_TICKS / TCXO_EVENT_CYCLES;
+  }
+  if (n == 0 || n > 3000 || slip > 3 || slip < -3 || off > tol || off < -tol) {
     /* not the divisor this code assumes, or edges were lost: start over */
     st.bad_spacing++;
+    st.bad_off = off;
+    st.bad_n = n;
     have_last = 0;
     ring_n = 0;
     st.ratio_valid = 0;
     return;
   }
+  if (slip) st.slips++;
   last_cap = cap;
   tick_ext += d;
-  count += n;
+  count += n * TCXO_EVENT_CYCLES + (uint32_t)slip;
 }
 
 static int temp_bin(int temp_q4) {
@@ -119,9 +132,10 @@ static int ratio_second(void) {
   st.ratio_valid = 0;
   if (span < 2) return 0;
   uint32_t dc = count - base_count;
-  if (dc == 0) { ring_n = 0; return 0; } /* 32 kHz stopped */
-  /* ticks per TCXO second: 128 events of 256 cycles make one */
-  int64_t r = ((tick_ext - base_tick) << 23) / dc;
+  int64_t dt = tick_ext - base_tick;
+  if (dc == 0 || dt >> 32) { ring_n = 0; return 0; } /* 32 kHz stopped, or this was not called */
+  /* ticks per TCXO second: 32768 cycles make one */
+  int64_t r = (dt << 31) / dc;
   int64_t lim = NOMINAL_Q16 / 2000; /* 500 ppm */
   if (r <= NOMINAL_Q16 - lim || r >= NOMINAL_Q16 + lim) return 0;
   ratio_q16 = r;
@@ -162,6 +176,7 @@ void tcxo_second(int64_t fit_rate_q16, int temp_fresh, int temp_q4) {
   if (fit_rate_q16) {
     /* GPS says what the crystal does: learn the TCXO against it */
     est_x = fit_rate_q16;
+    drifted = 0;
     st.from = TCXO_FROM_TRACK;
     if (!clean) clean_run = 0;
     if (full) {
@@ -215,7 +230,7 @@ void tcxo_second(int64_t fit_rate_q16, int temp_fresh, int temp_q4) {
           int32_t v = step_dir < 0 ? tb.hi[cur_bin] : tb.lo[cur_bin];
           est_x = r + from_ppt((int64_t)v * TCXO_EDGE_PPT);
           st.from = TCXO_FROM_EDGE;
-        } else {
+        } else if (drifted) {
           st.from = TCXO_FROM_FREE;
         }
         settling = step_dir = 0;
@@ -224,6 +239,7 @@ void tcxo_second(int64_t fit_rate_q16, int temp_fresh, int temp_q4) {
       }
     } else if (full) {
       est_x = ref_x + (r - ref_r) * st.k_ppm / 1000000;
+      drifted = 1;
     }
   }
 
