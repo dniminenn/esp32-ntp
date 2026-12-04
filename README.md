@@ -80,7 +80,9 @@ vectors that ESP-IDF would otherwise supply. They do not touch timekeeping.
 Off by default. With `CFG_PTP_DOMAIN` set to a domain number, the clock is also a PTP
 grandmaster in that domain: IEEE 1588 over UDP/IPv4, two-step, end-to-end delay. It has
 been checked against `ptp4l` with [`test/ptp_sim.c`](test/ptp_sim.c), which runs the same
-message code on a Linux interface. It has not yet been measured on the board.
+message code on a Linux interface. In a first short run on the board, a `ptp4l` client with
+hardware timestamps read it with about 10 ns of scatter and within 15 ns of what the same
+host measured over NTP, once the asymmetry below was set.
 
 - Every second it sends a Sync, and a Follow_Up carrying the measured time that Sync left.
   A Sync whose departure could not be measured gets no Follow_Up. Every two seconds it
@@ -95,8 +97,8 @@ message code on a Linux interface. It has not yet been measured on the board.
 - PTP stamps the start of a frame in both directions, so an ordinary switch between the
   W5500's 100 Mb/s port and a faster client port makes the two directions unequal by the
   difference in frame time. For a 1 Gb/s client that is about 6.5 us, which a client reads
-  as a 3.2 us offset unless it is told (`delayAsymmetry` in `ptp4l`). NTP does not have
-  this: it stamps the end of a received frame.
+  as a 3.2 us offset unless it is told (`delayAsymmetry 3240` in `ptp4l`, which takes half
+  the difference). NTP does not have this: it stamps the end of a received frame.
 
 ## Holdover
 

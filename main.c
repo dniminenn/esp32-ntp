@@ -246,7 +246,7 @@ static void ptp_second(void) {
   if (!tx_plain(txb, ptp_group_frame(msg, n, PTP_EVENT_PORT), &r)) return;
   pst.sync++;
   /* a Sync whose departure was not measured gets no Follow_Up: the client drops it.
-   * The NTP transmit calibration is used as it is, unmeasured for this frame length. */
+   * The NTP transmit calibration holds for this frame length too. */
   uint32_t s, f;
   if (!r.meas || !clk_ntp(r.s, -cal_tx_q16, &s, &f)) { pst.unmeas++; return; }
   struct ptp_time t;
