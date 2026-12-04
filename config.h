@@ -53,6 +53,7 @@
 #define CAL_TX_NS 200
 
 #define FIT_N 32          /* pulses in the clock fit */
+#define CLK_BEND_MIN 16   /* pulses before the fit may bend: fewer and noise bends it */
 #define FIRE_LEAD 12000   /* ticks from planning a transmit to firing it */
 #define FIRE_CS_AFTER 240 /* ticks from firing to releasing chip select */
 /* Wall clock: Atlantic time, daylight time from the second Sunday of March

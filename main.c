@@ -290,6 +290,7 @@ static int stats_text(char* buf, int max) {
   ob_kv(&o, "clk_freq_ppt", (int64_t)c->rate_q16 * 12500 / 65536);
   ob_kv(&o, "clk_rms_ps", (int64_t)c->resid_rms_q8 * 12500 / 256);
   ob_kv(&o, "clk_last_ps", (int64_t)c->last_resid_q8 * 12500 / 256);
+  ob_kv(&o, "clk_drift_ppt_s", (int64_t)c->drift_q16 * 12500 / 65536);
   ob_kv(&o, "pps", c->pulses);
   ob_kv(&o, "pps_rejects", c->rejects);
   ob_kv(&o, "pps_mislabels", c->mislabels);
@@ -783,7 +784,7 @@ void bare_main(void) {
     if (pps_pending()) {
       uint32_t cap = pps_take(), before = clk_get_stats()->pulses;
       /* the sentence before a pulse names the second that pulse ended */
-      if (!pps_ignore_s) clk_pulse(cap, rmc_fresh, rmc_sec + 1);
+      if (!pps_ignore_s) clk_pulse(cap, 0, rmc_fresh, rmc_sec + 1);
       rmc_fresh = 0;
       if (clk_get_stats()->pulses != before && clk_fit_full()) {
         /* the RTC is set and checked against whole seconds of GPS time */

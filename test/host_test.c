@@ -39,7 +39,7 @@ static double run_clock(double ppm, int jit, double drift_ppm_per_s, int secs) {
     long double t = tick;
     int j = jit ? (int)(rnd() % (2 * jit + 1)) - jit : 0;
     uint32_t cap = (uint32_t)(uint64_t)floorl(t + j);
-    clk_pulse(cap, 1, sec0 + k);
+    clk_pulse(cap, 0, 1, sec0 + k);
     last_true = t;
     last_rate = rate;
     tick += rate;
@@ -79,37 +79,37 @@ static void test_clock(void) {
   clk_init();
   uint32_t rate = 79998332, cap = 1000, sec = 3900000000u;
   for (int k = 0; k < 20; k++) {
-    if (k != 10) clk_pulse(cap, 1, sec);
+    if (k != 10) clk_pulse(cap, 0, 1, sec);
     cap += rate; sec++;
   }
   assert(clk_valid() && clk_last_sec() == sec - 1);
   /* a spurious edge mid-second is ignored */
-  clk_pulse(cap - rate / 2, 0, 0);
-  clk_pulse(cap, 1, sec);
+  clk_pulse(cap - rate / 2, 0, 0, 0);
+  clk_pulse(cap, 0, 1, sec);
   assert(clk_last_sec() == sec);
   /* a pulse 10 us out is rejected, the next good one accepted */
   cap += rate; sec++;
-  clk_pulse(cap + 800, 1, sec);
+  clk_pulse(cap + 800, 0, 1, sec);
   assert(clk_last_sec() == sec - 1);
   cap += rate; sec++;
-  clk_pulse(cap, 1, sec);
+  clk_pulse(cap, 0, 1, sec);
   assert(clk_last_sec() == sec);
   /* one wrong sentence does not move the count; three do */
   cap += rate; sec++;
-  clk_pulse(cap, 1, sec + 7);
+  clk_pulse(cap, 0, 1, sec + 7);
   assert(clk_last_sec() == sec);
-  for (int k = 0; k < 3; k++) { cap += rate; sec++; clk_pulse(cap, 1, sec + 5); }
+  for (int k = 0; k < 3; k++) { cap += rate; sec++; clk_pulse(cap, 0, 1, sec + 5); }
   assert(clk_get_stats()->count == 1);
-  for (int k = 0; k < 10; k++) { cap += rate; sec++; clk_pulse(cap, 1, sec + 5); }
+  for (int k = 0; k < 10; k++) { cap += rate; sec++; clk_pulse(cap, 0, 1, sec + 5); }
   assert(clk_valid() && clk_last_sec() == sec + 5);
   /* no sentences at all: nothing is served */
   clk_init();
-  for (int k = 0; k < 20; k++) { clk_pulse(cap, 0, 0); cap += rate; }
+  for (int k = 0; k < 20; k++) { clk_pulse(cap, 0, 0, 0); cap += rate; }
   assert(!clk_valid());
   /* the tick counter wrapping mid-fit changes nothing */
   clk_init();
   cap = 0xFFFFFFFFu - 5 * rate;
-  for (int k = 0; k < 20; k++) { clk_pulse(cap, 1, sec + k); cap += rate; }
+  for (int k = 0; k < 20; k++) { clk_pulse(cap, 0, 1, sec + k); cap += rate; }
   uint32_t s, f;
   assert(clk_ntp(cap - rate + rate / 2, 0, &s, &f));
   assert(s == sec + 19 && f > 0x7FFFF000u && f < 0x80001000u);
@@ -134,7 +134,7 @@ static void test_coast(void) {
   uint32_t sec0 = 3900000000u;
   int k = 0;
   for (; k < 60; k++, tick += rate) {
-    clk_pulse((uint32_t)(uint64_t)floorl(tick), 1, sec0 + k);
+    clk_pulse((uint32_t)(uint64_t)floorl(tick), 0, 1, sec0 + k);
     clk_second((uint32_t)(uint64_t)(tick + rate * 0.3L), rate_q16);
   }
   assert(clk_valid() && clk_fit_full() && !clk_coasting());
@@ -153,7 +153,7 @@ static void test_coast(void) {
   assert(fabs(fabs(e2 - e) - 10000.0) < 250.0);
   /* pulses return: the fit takes over again and the error is gone */
   for (int i = 0; i < 12; i++, k++, tick += rate) {
-    clk_pulse((uint32_t)(uint64_t)floorl(tick), 1, sec0 + k);
+    clk_pulse((uint32_t)(uint64_t)floorl(tick), 0, 1, sec0 + k);
     clk_second((uint32_t)(uint64_t)(tick + rate * 0.3L), rate_q16);
   }
   assert(clk_valid() && !clk_coasting() && clk_coast_s() == 0);
@@ -166,6 +166,107 @@ static void test_coast(void) {
   assert(fabs(e) < 1.0);
   clk_unlock();
   assert(!clk_valid());
+}
+
+/* A crystal whose rate moves: tick position of pulse k, exact. */
+static long double bent(long double t0, long double rate, long double acc, long double k) {
+  return t0 + rate * k + acc * k * k / 2;
+}
+
+/* The same curve by least squares in long double: value and slope at the newest point. */
+static void ref_fit(const long double* x, const long double* y, int n, long double* b, long double* slope) {
+  long double m[3][4] = {{0}};
+  for (int i = 0; i < n; i++) {
+    long double p[3] = {1, x[i], x[i] * x[i]};
+    for (int r = 0; r < 3; r++) {
+      for (int c = 0; c < 3; c++) m[r][c] += p[r] * p[c];
+      m[r][3] += p[r] * y[i];
+    }
+  }
+  for (int c = 0; c < 3; c++)
+    for (int r = 0; r < 3; r++) {
+      if (r == c) continue;
+      long double f = m[r][c] / m[c][c];
+      for (int j = 0; j < 4; j++) m[r][j] -= f * m[c][j];
+    }
+  *b = m[0][3] / m[0][0];
+  *slope = m[1][3] / m[1][1];
+}
+
+static void test_bend(void) {
+  for (int i = 0; i < 100000; i++) {
+    int64_t a = (int64_t)(((uint64_t)rnd() << 32) | rnd()) >> (rnd() % 40);
+    int64_t b = (int64_t)(((uint64_t)rnd() << 32) | rnd()) >> (rnd() % 40);
+    int64_t d = (int64_t)((((uint64_t)rnd() << 32) | rnd()) >> (1 + rnd() % 40)) + 1;
+    __int128 q = (__int128)a * b / d;
+    int64_t got = clk_muldiv(a, b, d);
+    if (q > -((__int128)1 << 62) && q < ((__int128)1 << 62)) assert(got == (int64_t)q);
+  }
+  /* the rate moves 5.6 parts in 1e9 each second: a line through 32 s would trail by 478 ns */
+  long double rate = TICK_HZ * (1.0L - 20.85e-6L), acc = -5.6e-9L * TICK_HZ, t0 = 7654321.25L;
+  uint32_t sec0 = 3900000000u;
+  clk_init();
+  int k = 0;
+  for (; k < 90; k++) {
+    long double t = bent(t0, rate, acc, k);
+    clk_pulse((uint32_t)(uint64_t)floorl(t), (int32_t)((t - floorl(t)) * 65536), 1, sec0 + k);
+  }
+  assert(clk_fit_full());
+  double worst = 0;
+  for (int i = 0; i <= 100; i++) {
+    long double at = k - 1 + i / 100.0L, t = bent(t0, rate, acc, at);
+    uint32_t s, f;
+    assert(clk_ntp((uint32_t)(uint64_t)floorl(t), (int32_t)((t - floorl(t)) * 65536), &s, &f));
+    long double got = (long double)(int32_t)(s - sec0) + f / 4294967296.0L;
+    double e = fabs((double)((got - at) * 1e9L));
+    if (e > worst) worst = e;
+  }
+  printf("moving rate: worst %.2f ns, drift %.4f of %.4f ticks/s2\n", worst,
+         clk_get_stats()->drift_q16 / 65536.0, (double)acc);
+  assert(worst < 3.3); /* the second after the pulse runs on the tangent: half the drift, 2.8 ns */
+  assert(fabs(clk_get_stats()->drift_q16 / 65536.0 - (double)acc) < 0.001);
+  assert(clk_get_stats()->resid_rms_q8 < 2);
+
+  /* noise, missing pulses and corrections: the integer fit against the long double one */
+  double worst_ref = 0;
+  for (int round = 0; round < 300; round++) {
+    clk_init();
+    long double hx[FIT_N], hy[FIT_N], x[FIT_N], y[FIT_N];
+    int have = 0, last = 0;
+    acc = ((int)(rnd() % 2001) - 1000) * 1e-12L * TICK_HZ;
+    int len = 40 + (int)(rnd() % 60);
+    uint32_t cap0 = 0;
+    for (k = 0; k < len; k++) {
+      if (k > 2 && rnd() % 9 == 0) continue;
+      long double t = bent(t0, rate, acc, k) + (int)(rnd() % 9) - 4;
+      int32_t corr = (int32_t)(rnd() % 400000) - 200000;
+      uint32_t cap = (uint32_t)(uint64_t)floorl(t);
+      uint32_t before = clk_get_stats()->pulses;
+      clk_pulse(cap, corr, 1, sec0 + k);
+      if (clk_get_stats()->pulses == before) continue;
+      if (have == FIT_N) { memmove(hx, hx + 1, sizeof hx - sizeof hx[0]); memmove(hy, hy + 1, sizeof hy - sizeof hy[0]); have--; }
+      hx[have] = k;
+      hy[have] = floorl(t) + corr / 65536.0L;
+      have++;
+      last = k;
+      cap0 = cap;
+    }
+    assert(have >= CLK_BEND_MIN && clk_get_stats()->count == have);
+    for (int i = 0; i < have; i++) { x[i] = hx[i] - last; y[i] = hy[i] - (long double)cap0 - x[i] * TICK_HZ; }
+    long double b, slope;
+    ref_fit(x, y, have, &b, &slope);
+    /* the tick the model puts at second `last`, and half a second on */
+    for (int half = 0; half < 2; half++) {
+      long double tick = (long double)cap0 + b + half * (TICK_HZ + slope) / 2;
+      uint32_t s, f;
+      assert(clk_ntp((uint32_t)(uint64_t)floorl(tick), (int32_t)((tick - floorl(tick)) * 65536), &s, &f));
+      long double got = (long double)(int32_t)(s - (sec0 + last)) + f / 4294967296.0L;
+      double e = fabs((double)((got - half * 0.5L) * 1e9L));
+      if (e > worst_ref) worst_ref = e;
+    }
+  }
+  printf("against the long double fit: worst %.3f ns\n", worst_ref);
+  assert(worst_ref < 0.5); /* one unit of the NTP fraction is 0.233 ns */
 }
 
 static void test_tcxo(void) {
@@ -416,7 +517,7 @@ static void test_disp(void) {
   clk_init();
   long double rate = TICK_HZ, tick = 1000;
   uint32_t sec0 = civil_to_ntp(2026, 12, 4, 16, 20, 0);
-  for (int k = 0; k < 12; k++, tick += rate) clk_pulse((uint32_t)tick, 1, sec0 + k);
+  for (int k = 0; k < 12; k++, tick += rate) clk_pulse((uint32_t)tick, 0, 1, sec0 + k);
   assert(clk_valid());
   uint32_t now = (uint32_t)tick - TICK_HZ / 2; /* half a second after the last pulse */
   disp_init(now);
@@ -625,6 +726,7 @@ int main(void) {
   test_math();
   test_clock();
   test_coast();
+  test_bend();
   test_tcxo();
   test_tcxo_sawtooth();
   test_store();
