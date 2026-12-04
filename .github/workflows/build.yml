@@ -29,3 +29,5 @@ jobs:
           echo "$RUNNER_TEMP/xtensa-esp-elf/bin" >> "$GITHUB_PATH"
           pipx install esptool==5.3.1
       - run: make
+      - name: With the PTP grandmaster
+        run: make clean && make EXTRA=-DCFG_PTP_DOMAIN=0
