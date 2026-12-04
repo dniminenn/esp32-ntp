@@ -778,7 +778,9 @@ void GpsDiscipline::satCommitCycle() {
 }
 
 int GpsDiscipline::getSatellites(GpsSatellite* out, int maxOut) const {
-  if (!gps_quality_fresh(esp_timer_get_time(), lastNmeaUpdateUs)) return 0;
+  /* stamp first, clock second: the stamp can then never be ahead */
+  uint64_t lastNmeaUs = getLastNmeaUpdateUs();
+  if (!gps_quality_fresh(esp_timer_get_time(), lastNmeaUs)) return 0;
   int n = satPubN;
   if (n > maxOut) n = maxOut;
   for (int i = 0; i < n; ++i) out[i] = satPub[i];
@@ -1224,8 +1226,10 @@ void GpsDiscipline::getStats(GpsStats& out) const {
   out.nmeaMispairCount = statMispairCount;
   out.holdover = (gpsLock && holdover);
 
+  /* stamp first, clock second: the stamp can then never be ahead */
+  uint64_t lastNmeaUs = getLastNmeaUpdateUs();
   uint64_t nowUs = esp_timer_get_time();
-  bool qualityFresh = gps_quality_fresh(nowUs, lastNmeaUpdateUs);
+  bool qualityFresh = gps_quality_fresh(nowUs, lastNmeaUs);
   out.fixType     = qualityFresh ? qFixType : 0;
   out.timeValid   = qualityFresh && qTimeValid && qFixType >= 2;
   out.latitudeDeg = qualityFresh ? qLatDeg : 0;
@@ -1245,7 +1249,7 @@ void GpsDiscipline::getStats(GpsStats& out) const {
   out.hdop        = qualityFresh ? qHdop : 0;
   out.vdop        = qualityFresh ? qVdop : 0;
   out.altitudeM   = qualityFresh ? qAltitudeM : 0;
-  out.nmeaAgeMs = lastNmeaUpdateUs ? (uint32_t)((nowUs - lastNmeaUpdateUs) / 1000) : 0;
+  out.nmeaAgeMs = lastNmeaUs ? (uint32_t)((nowUs - lastNmeaUs) / 1000) : 0;
   out.fitValid      = fitValid;
   out.fitSamples    = (uint32_t)fitCount;
   out.fitTicksPerSec = fitValid ? fitTicksPerSec : 0.0;
