@@ -1,9 +1,9 @@
-# esp32-ntp: a GPS Stratum 1 NTP server on a bare ESP32
+# esp32-ntp: a GPS Stratum 1 NTP server and PTP grandmaster on a bare ESP32
 
 An ESP32, a GPS module with a PPS output and a WIZnet W5500, serving Stratum 1 NTP over
-Ethernet. The firmware is bare metal: no ESP-IDF, no RTOS and no interrupts in the
-application, only one polling loop running from internal RAM. Every timestamp it serves is a
-hardware capture.
+Ethernet and, if switched on, PTP as a grandmaster. The firmware is bare metal: no ESP-IDF,
+no RTOS and no interrupts in the application, only one polling loop running from internal
+RAM. Every timestamp it serves is a hardware capture.
 
 The earlier ESP-IDF firmware, with its settings page, Wi-Fi and ESP32-S3 support, is on the
 [`legacy` branch](https://github.com/dniminenn/esp32-ntp/tree/legacy). This one does less
@@ -13,7 +13,9 @@ and keeps better time.
 
 ## What it does
 
-- **NTP only**, Stratum 1 from GPS and PPS, with interleaved mode (RFC 9769).
+- **NTP**, Stratum 1 from GPS and PPS, with interleaved mode (RFC 9769).
+- **PTP grandmaster**, optional: IEEE 1588 over UDP, two-step, on the same hardware
+  timestamps (see [PTP](#ptp)).
 - **Hardware timestamps both ways.** The MCPWM capture unit stamps the PPS edge and the
   W5500 interrupt edge at 80 MHz (12.5 ns). Replies leave at a planned tick, and the
   measured time of each one is what an interleaved client receives next.
