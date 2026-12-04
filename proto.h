@@ -31,6 +31,8 @@ int build_udp(uint8_t* out, const uint8_t mac[6], const uint8_t ip[4],
               const uint8_t* dst_mac, const uint8_t* dst_ip, uint16_t sport,
               uint16_t dport, const uint8_t* payload, int plen);
 void udp_finish(uint8_t* frame);
+/* Change the hop limit of a frame from build_udp(). */
+void ip_set_ttl(uint8_t* frame, uint8_t ttl);
 
 /* --- NTP ---------------------------------------------------------------- */
 

@@ -9,6 +9,7 @@
 #include "lib.h"
 #include "nmea.h"
 #include "proto.h"
+#include "ptp.h"
 #include "store.h"
 #include "flash.h"
 #include "tcxo.h"
@@ -40,6 +41,7 @@ static uint32_t cc2cap;
 static int holdover;        /* serving without GPS */
 static uint32_t pps_ignore_s; /* test: pretend the pulses stopped */
 static int64_t disp_ns = 1000000000; /* how wrong the served time may be */
+static int64_t grow_ps, grown_s; /* holdover: error allowed for so far, and up to which second */
 static int32_t cal_rx_ns, cal_tx_ns, cal_rx_q16, cal_tx_q16;
 
 #define ERR_BINS 17
@@ -207,6 +209,73 @@ static void ntp(const struct udp_in* u, int timed, uint32_t cap) {
   else st.basic++;
 }
 
+#if CFG_PTP_DOMAIN >= 0
+static struct ptp_port ptp;
+static struct {
+  uint32_t sync, follow_up, unmeas, announce, delay_req, delay_resp, untimed;
+} pst;
+
+/* A frame for the PTP group: one hop, like every PTP implementation sends it. */
+static int ptp_group_frame(const uint8_t* msg, int n, uint16_t port) {
+  int len = build_udp(txb, mac, ip, ptp_group_mac, ptp_group_ip, port, port, msg, n);
+  ip_set_ttl(txb, 1);
+  udp_finish(txb);
+  return len;
+}
+
+/* Once a second: a Sync, the Follow_Up with the time it left, and every other
+ * second an Announce. Nothing is sent while the clock is not valid. */
+static void ptp_second(void) {
+  static uint16_t seq_sync, seq_announce;
+  uint8_t msg[PTP_ANNOUNCE_LEN];
+  struct txr r;
+  if (!net_ok || !(link_bits & 1) || !k_valid || !clk_valid()) return;
+  if (st.up % 2 == 0) {
+    struct ptp_quality q = {6, 0x21, 0x20, 1, PTP_UTC_OFFSET};
+    if (holdover) {
+      q.clock_class = 7;
+      q.accuracy = ptp_accuracy(grow_ps / 1000 + 100);
+      q.time_source = 0xA0;
+    }
+    int n = ptp_announce(msg, &ptp, seq_announce++, &q);
+    if (!tx_plain(txb, ptp_group_frame(msg, n, PTP_GENERAL_PORT), &r)) return;
+    pst.announce++;
+  }
+  uint16_t seq = seq_sync++;
+  int n = ptp_sync(msg, &ptp, seq);
+  if (!tx_plain(txb, ptp_group_frame(msg, n, PTP_EVENT_PORT), &r)) return;
+  pst.sync++;
+  /* a Sync whose departure was not measured gets no Follow_Up: the client drops it.
+   * The NTP transmit calibration is used as it is, unmeasured for this frame length. */
+  uint32_t s, f;
+  if (!r.meas || !clk_ntp(r.s, -cal_tx_q16, &s, &f)) { pst.unmeas++; return; }
+  struct ptp_time t;
+  ptp_from_ntp(s, f, PTP_UTC_OFFSET, &t);
+  n = ptp_follow_up(msg, &ptp, seq, &t);
+  if (tx_plain(txb, ptp_group_frame(msg, n, PTP_GENERAL_PORT), &r)) pst.follow_up++;
+}
+
+/* A Delay_Req sent to this address alone (the hybrid mode of the clients):
+ * answered with the time its first bit arrived. The answer goes to the group,
+ * so it reaches a client that shares its interface with another one. */
+static void ptp_delay(const struct udp_in* u, int flen, int timed, uint32_t cap) {
+  uint8_t msg[PTP_DELAY_RESP_LEN];
+  struct txr r;
+  if (flen > 256 || !ptp_delay_req_ok(u->payload, u->plen, &ptp)) return;
+  pst.delay_req++;
+  if (!timed || !clk_valid()) { pst.untimed++; return; }
+  /* the edge marks the end of the frame; PTP wants its start. In ticks, Q16:
+   * 6.4 a byte at 100 Mb/s, ten times that at 10 Mb/s, the checksum included. */
+  int32_t dur_q16 = (flen + 4) * ((link_bits & 2) ? 419430 : 4194304);
+  uint32_t s, f;
+  if (!clk_ntp(cap, -cal_rx_q16 - dur_q16, &s, &f)) { pst.untimed++; return; }
+  struct ptp_time t;
+  ptp_from_ntp(s, f, PTP_UTC_OFFSET, &t);
+  int n = ptp_delay_resp(msg, &ptp, u->payload, &t, 0);
+  if (tx_plain(txb, ptp_group_frame(msg, n, PTP_GENERAL_PORT), &r)) pst.delay_resp++;
+}
+#endif
+
 static int stats_text(char* buf, int max) {
   struct ob o = {buf, buf + max};
   const struct clk_stats* c = clk_get_stats();
@@ -312,6 +381,16 @@ static int stats_text2(char* buf, int max) {
   ob_kv(&o, "store_saves", ss->saves);
   ob_kv(&o, "store_errors", ss->errors);
   ob_kv(&o, "flash_id", fl_id());
+#if CFG_PTP_DOMAIN >= 0
+  ob_kv(&o, "ptp_domain", CFG_PTP_DOMAIN);
+  ob_kv(&o, "ptp_sync", pst.sync);
+  ob_kv(&o, "ptp_follow_up", pst.follow_up);
+  ob_kv(&o, "ptp_unmeas", pst.unmeas);
+  ob_kv(&o, "ptp_announce", pst.announce);
+  ob_kv(&o, "ptp_delay_req", pst.delay_req);
+  ob_kv(&o, "ptp_delay_resp", pst.delay_resp);
+  ob_kv(&o, "ptp_untimed", pst.untimed);
+#endif
   return (int)(o.p - buf);
 }
 
@@ -404,6 +483,9 @@ static void handle(const uint8_t* f, int len, int timed, uint32_t cap) {
       break;
     case F_UDP:
       if (u.dport == 123) ntp(&u, timed, cap);
+#if CFG_PTP_DOMAIN >= 0
+      else if (u.dport == PTP_EVENT_PORT) ptp_delay(&u, len, timed, cap);
+#endif
 #if DEBUG_PORT
       else if (u.dport == DEBUG_PORT) debug(&u);
 #endif
@@ -507,7 +589,6 @@ static void status_line(void) {
 
 /* Holdover rules, as the ESP-IDF firmware has them: with a learned TCXO up to
  * 72 h, on the bare crystal one hour, and never past 10 ms of predicted error. */
-static int64_t grow_ps, grown_s; /* holdover: error allowed for so far, and up to which second */
 
 static void discipline_second(void) {
   const struct rtc_stats* r = rtc_get_stats();
@@ -573,6 +654,9 @@ void bare_main(void) {
   tcxo_init();
   store_init();
   rtc_init();
+#if CFG_PTP_DOMAIN >= 0
+  ptp_port_init(&ptp, mac, CFG_PTP_DOMAIN);
+#endif
 #if CFG_DISPLAY
   disp_init(ccount());
 #endif
@@ -616,6 +700,9 @@ void bare_main(void) {
       rtc_second();
       store_second();
       net_second();
+#if CFG_PTP_DOMAIN >= 0
+      ptp_second();
+#endif
       if (st.up % 10 == 0) status_line();
     }
 

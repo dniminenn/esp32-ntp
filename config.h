@@ -12,6 +12,12 @@
 #ifndef CFG_MAC
 #define CFG_MAC {0x02, 0x00, 0x00, 0x00, 0x00, 0x01}
 #endif
+/* PTP grandmaster: the domain to announce in, or -1 for no PTP. A grandmaster
+ * locked to GPS wins the election in any domain it joins. */
+#ifndef CFG_PTP_DOMAIN
+#define CFG_PTP_DOMAIN (-1)
+#endif
+#define PTP_UTC_OFFSET 37 /* TAI minus UTC, seconds: one more at each leap second */
 
 /* wiring */
 #define PIN_W5_SCLK 32

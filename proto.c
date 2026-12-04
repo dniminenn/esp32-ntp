@@ -143,6 +143,13 @@ int build_udp(uint8_t* out, const uint8_t mac[6], const uint8_t ip[4],
   return flen;
 }
 
+void ip_set_ttl(uint8_t* frame, uint8_t ttl) {
+  uint8_t* h = frame + ETH_HDR;
+  h[8] = ttl;
+  put16(h + 10, 0);
+  put16(h + 10, (uint16_t)~csum16(h, 20, 0));
+}
+
 void udp_finish(uint8_t* frame) {
   uint8_t* h = frame + ETH_HDR;
   uint8_t* p = h + 20;

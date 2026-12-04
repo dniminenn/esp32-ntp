@@ -75,6 +75,29 @@ prediction.
 The other two assembly files, `start.S` and `vectors.S`, are the startup code and exception
 vectors that ESP-IDF would otherwise supply. They do not touch timekeeping.
 
+## PTP
+
+Off by default. With `CFG_PTP_DOMAIN` set to a domain number, the clock is also a PTP
+grandmaster in that domain: IEEE 1588 over UDP/IPv4, two-step, end-to-end delay. It has
+been checked against `ptp4l` with [`test/ptp_sim.c`](test/ptp_sim.c), which runs the same
+message code on a Linux interface. It has not yet been measured on the board.
+
+- Every second it sends a Sync, and a Follow_Up carrying the measured time that Sync left.
+  A Sync whose departure could not be measured gets no Follow_Up. Every two seconds it
+  sends an Announce: clock class 6 while locked to GPS, 7 in holdover. It sends nothing
+  while it is not synchronised.
+- A Delay_Req is answered, with its hardware receive time, only when it is sent to the
+  clock's own address. Clients need hybrid mode for that (`hybrid_e2e 1` in `ptp4l`).
+  The W5500 keeps filtering multicast, so other PTP traffic on the network never reaches
+  the clock. The answer goes to the PTP group, as in plain end-to-end mode.
+- Choose a domain no other grandmaster is in. A grandmaster locked to GPS wins the
+  election in whatever domain it joins.
+- PTP stamps the start of a frame in both directions, so an ordinary switch between the
+  W5500's 100 Mb/s port and a faster client port makes the two directions unequal by the
+  difference in frame time. For a 1 Gb/s client that is about 6.5 us, which a client reads
+  as a 3.2 us offset unless it is told (`delayAsymmetry` in `ptp4l`). NTP does not have
+  this: it stamps the end of a received frame.
+
 ## Holdover
 
 When the PPS stops, the clock coasts on the crystal, steered by a DS3231.
@@ -148,6 +171,8 @@ Settings are in [`config.h`](config.h); change them and rebuild.
   `config.h`, which git ignores, to keep a board's own values out of the repository.
   Replies go back to the Ethernet address a request came from, so there is no netmask or
   gateway to set.
+- `CFG_PTP_DOMAIN`: the PTP domain, or -1 for no PTP; see [PTP](#ptp). `PTP_UTC_OFFSET`
+  is TAI minus UTC and has to follow leap seconds by hand.
 - `PIN_*`: wiring.
 - `CAL_RX_NS`, `CAL_TX_NS`: W5500 latency, as above.
 - `TZ_*`, `CFG_DISPLAY`: the wall clock's time zone and daylight-saving rule, or no display.

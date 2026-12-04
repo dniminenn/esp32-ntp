@@ -4,6 +4,7 @@
 #include "config.h"
 #include "nmea.h"
 #include "proto.h"
+#include "ptp.h"
 #include "tcxo.h"
 #include "store.h"
 #include "flash.h"
@@ -539,6 +540,68 @@ static void test_proto(void) {
   assert(build_arp_announce(g, mac, ip, 90) == 90 && g[0] == 0xFF);
 }
 
+static void test_ptp(void) {
+  static const uint8_t m[6] = {0x02, 0x11, 0x22, 0x33, 0x44, 0x55};
+  static const uint8_t id[10] = {0x02, 0x11, 0x22, 0xFF, 0xFE, 0x33, 0x44, 0x55, 0, 1};
+  struct ptp_port p;
+  struct ptp_time t;
+  uint8_t b[PTP_ANNOUNCE_LEN], r[PTP_DELAY_RESP_LEN];
+  ptp_port_init(&p, m, 7);
+  assert(memcmp(p.id, id, 10) == 0 && p.domain == 7);
+
+  ptp_from_ntp(3900000000u, 0x80000000u, 37, &t);
+  assert(t.sec == 1691011237u && t.ns == 500000000 && t.sub == 0);
+  ptp_from_ntp(100, 1, 37, &t); /* era 1, and a quarter of a nanosecond */
+  assert(t.sec == 100 + 4294967296ull - 2208988800u + 37 && t.ns == 0 && t.sub == 15258);
+
+  assert(ptp_sync(b, &p, 0x1234) == 44);
+  assert(b[0] == 0 && b[1] == 2 && b[2] == 0 && b[3] == 44 && b[4] == 7 && b[6] == 0x02 && b[7] == 0);
+  assert(memcmp(b + 20, id, 10) == 0 && b[30] == 0x12 && b[31] == 0x34 && b[32] == 0 && b[33] == 0);
+
+  t.sec = 0x0102030405ull; t.ns = 0x3B9AC9FF; t.sub = 0xABCD;
+  assert(ptp_follow_up(b, &p, 0x1234, &t) == 44);
+  static const uint8_t ts[10] = {0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x3B, 0x9A, 0xC9, 0xFF};
+  assert(b[0] == 8 && b[6] == 0 && b[32] == 2 && memcmp(b + 34, ts, 10) == 0);
+  assert(b[13] == 0 && b[14] == 0xAB && b[15] == 0xCD && b[30] == 0x12 && b[31] == 0x34);
+
+  struct ptp_quality q = {6, 0x21, 0x20, 1, 37};
+  assert(ptp_announce(b, &p, 9, &q) == 64);
+  assert(b[0] == 0x0B && b[3] == 64 && b[7] == 0x3C && b[32] == 5 && b[33] == 1);
+  assert(b[44] == 0 && b[45] == 37 && b[47] == 128 && b[48] == 6 && b[49] == 0x21 && b[52] == 128);
+  assert(memcmp(b + 53, id, 8) == 0 && b[61] == 0 && b[62] == 0 && b[63] == 0x20);
+  q.traceable = 0;
+  ptp_announce(b, &p, 9, &q);
+  assert(b[7] == 0x0C);
+
+  /* a Delay_Req from another clock, with a correction a switch put in */
+  uint8_t req[44];
+  memset(req, 0, sizeof req);
+  req[0] = 0x01; req[1] = 0x12; req[3] = 44; req[4] = 7; req[15] = 0x99;
+  for (int i = 0; i < 10; i++) req[20 + i] = (uint8_t)(0xA0 + i);
+  req[30] = 0xBE; req[31] = 0xEF;
+  assert(ptp_delay_req_ok(req, 44, &p) && !ptp_delay_req_ok(req, 43, &p));
+  req[4] = 8; assert(!ptp_delay_req_ok(req, 44, &p)); req[4] = 7;
+  req[0] = 0x00; assert(!ptp_delay_req_ok(req, 44, &p)); req[0] = 0x01;
+  assert(ptp_delay_resp(r, &p, req, &t, 1) == 54);
+  assert(r[0] == 9 && r[3] == 54 && r[6] == 0x04 && r[15] == 0x99 && r[30] == 0xBE && r[31] == 0xEF);
+  assert(r[32] == 3 && memcmp(r + 34, ts, 10) == 0 && memcmp(r + 44, req + 20, 10) == 0);
+  assert(memcmp(r + 20, id, 10) == 0);
+  ptp_delay_resp(r, &p, req, &t, 0);
+  assert(r[6] == 0);
+
+  assert(ptp_accuracy(25) == 0x20 && ptp_accuracy(26) == 0x21 && ptp_accuracy(1000) == 0x23);
+  assert(ptp_accuracy(10000000) == 0x2B && ptp_accuracy(20000000000ll) == 0x31);
+
+  /* the group frame: one hop, checksums good */
+  static const uint8_t ip4[4] = {192, 168, 1, 123};
+  uint8_t f[128];
+  int n = ptp_sync(b, &p, 1);
+  int len = build_udp(f, m, ip4, ptp_group_mac, ptp_group_ip, 319, 319, b, n);
+  ip_set_ttl(f, 1);
+  udp_finish(f);
+  assert(len == 86 && f[ETH_HDR + 8] == 1 && csum16(f + ETH_HDR, 20, 0) == 0xFFFF);
+}
+
 int main(void) {
   setvbuf(stdout, NULL, _IONBF, 0);
   test_math();
@@ -551,6 +614,7 @@ int main(void) {
   test_civil();
   test_nmea();
   test_proto();
+  test_ptp();
   puts("host tests passed");
   return 0;
 }
