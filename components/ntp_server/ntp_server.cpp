@@ -2,6 +2,7 @@
 
 #include "ntp_server.h"
 #include "ntp_prof.h"
+#include "ntp_stamp.h"
 #include "config.h"
 #include "gps.h"
 #include "esp_cpu.h"
@@ -312,15 +313,9 @@ void IRAM_ATTR NtpServer::computeNtpTimestamp(uint64_t monoUs, bool locked, uint
        * random timestamp for roughly 1% of packets. */
       int64_t signedDelta = (int64_t)monoUs - (int64_t)lastPpsUs;
       if (signedDelta < 0) signedDelta = 0;
-      uint64_t rawDelta = (uint64_t)signedDelta;
-      int64_t freqCorr = (int64_t)(-gps->getFrequencyPpm() * 1e-6 * (double)rawDelta);
-      uint64_t correctedDelta = rawDelta + freqCorr;
       // ppsFrac carries the flywheel
-      uint64_t frac64 = (uint64_t)ppsFrac
-                      + (((correctedDelta % 1000000ULL) << 32) / 1000000ULL);
-      sec1900 = ppsSec1900 + (uint32_t)(correctedDelta / 1000000ULL)
-              + (uint32_t)(frac64 >> 32);
-      frac = (uint32_t)frac64;
+      ntp_stamp_from_anchor(ppsSec1900, ppsFrac, (uint64_t)signedDelta,
+                            gps->getFrequencyPpm(), sec1900, frac);
       return;
     }
   }
