@@ -23,6 +23,10 @@ and keeps better time.
   (see [Holdover](#holdover)), learned while GPS is present and kept in flash.
 - **Wall clock** on four MAX7219 8x8 matrices, local time with a daylight-saving rule.
 - **Statistics** over UDP, and a small exporter that turns them into Prometheus metrics.
+- **Updates over the network**, into a second slot that the bootloader tries once and
+  gives up if the new image does not start (see [Updating](#updating-over-the-network)).
+- **Measures other NTP servers** against its own clock, optional, with the same hardware
+  timestamps (see [Measuring other servers](#measuring-other-servers)).
 - A request that did not get a hardware receive stamp gets no answer rather than a worse one.
 
 It has no settings page, no DHCP and no Wi-Fi. The address, pins, calibration and time zone
@@ -153,20 +157,54 @@ override `TC`, `ESPTOOL` and `PORT` if yours are elsewhere.
 
 ```bash
 make          # build/bare.bin
-make flash    # write it at 0x10000
 make test     # host tests, needs only cc
+make flash    # over the serial port: the first slot, at 0x10000
+make update HOST=192.168.1.123    # over the network
 ```
 
-`make flash` writes the application alone. The bootloader and partition table are the
-legacy firmware's, so a blank board is flashed once from the `legacy` branch first:
+A board is prepared once over the serial port. That writes a bootloader and a partition
+table with two firmware slots:
 
 ```bash
-git checkout legacy && make flash    # bootloader, partition table and the ESP-IDF firmware
-git checkout main && make flash      # replace the application with this one
+(cd boot && idf.py bootloader)    # needs ESP-IDF; only the bootloader is taken from it
+make flash-first
 ```
 
-The learned holdover table lives in the last two 4 KB sectors of the application partition
-(from `0x1FE000`), which the image never reaches.
+The bootloader is ESP-IDF's own, built with app rollback: without that a new image is
+not tried but simply taken. [`tools/parttable.py`](tools/parttable.py) writes the table.
+`make flash` afterwards writes the first slot and clears the choice of slot, so the board
+starts what was just written.
+
+The learned holdover table lives in the last two 4 KB sectors of the flash (from
+`0x1FE000`), in a partition of its own. A board that ran this firmware with the single
+application partition keeps its table through `make flash-first`.
+
+## Updating over the network
+
+With `CFG_UPDATE_KEY` set, the statistics port takes a new image:
+
+```bash
+python3 tools/update.py 192.168.1.123 push build/bare.bin
+```
+
+- The image goes into the slot that is not running, while the clock keeps serving time.
+  It is then read back and compared with a SHA-256 that only the holder of the key can
+  announce: every command carries an HMAC over a challenge the board hands out once.
+- The board restarts into the new slot. The bootloader marks it as on trial; the tool
+  waits for the clock to be valid and confirms it.
+- An image that is not confirmed is given up at the next restart, whatever caused it. One
+  that hangs is restarted by the watchdog after nine seconds, and the bootloader returns
+  to the old slot. An image that arrives damaged, or a power cut during the transfer,
+  leaves the running slot selected.
+- While an image is on trial the board takes no other, so the slot to return to is never
+  overwritten.
+
+The firmware runs from RAM, so it writes the flash it was loaded from without stopping.
+Measured on the board: 66 KB written, checked and started in five seconds; an image made
+to hang at start was given up and the old one serving again 13 seconds after the push.
+
+`update.py HOST status` shows the slot and whether it is confirmed; `restart` restarts
+the board, which is also how an image on trial is refused.
 
 ## Configuration
 
@@ -176,6 +214,9 @@ Settings are in [`config.h`](config.h); change them and rebuild.
   `config.h`, which git ignores, to keep a board's own values out of the repository.
   Replies go back to the Ethernet address a request came from, so there is no netmask or
   gateway to set.
+- `CFG_UPDATE_KEY`: 64 hex digits, in `config.local.h`. Whoever holds it can replace the
+  firmware over the network; without it the board takes no image that way.
+- `CFG_PROBES`: up to four NTP servers on the same network to measure.
 - `CFG_PTP_DOMAIN`: the PTP domain, or -1 for no PTP; see [PTP](#ptp). `PTP_UTC_OFFSET`
   is TAI minus UTC and has to follow leap seconds by hand.
 - `PIN_*`: wiring.
@@ -190,6 +231,18 @@ The clock answers a one-byte UDP datagram on port 9123 with lines of `key value`
 [`exporter/ntpbare_exporter.py`](exporter/ntpbare_exporter.py) asks for both pages on each
 scrape and serves them as Prometheus metrics, under `ntpbare_<key>` and under the legacy
 firmware's metric names where there is an equivalent. A systemd unit is beside it.
+
+## Measuring other servers
+
+With `CFG_PROBES` set the clock is also an NTP client of the servers listed. It sends each
+one request a second, stamps both ends of the exchange with the capture unit and scores
+it against its own time, in interleaved mode when the server offers it. Nothing it
+measures steers the clock, and while it has no GPS it asks nothing.
+
+Page `o` of the statistics port holds the last exchanges of each server, one line for
+each second: `<server> <seq> <status> <mode> <offset_ns> <delay_ns> <stratum> <leap>
+<precision> <root_delay> <root_disp> <refid>`. A collector that misses a few polls loses
+nothing.
 
 Building with `make EXTRA=-DDEBUG_CMDS=1` adds commands on the same port that change the
 running clock (calibration, ignoring GPS for a holdover test). Leave it out of a clock in

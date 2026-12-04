@@ -540,6 +540,24 @@ static void test_proto(void) {
   assert(build_arp_announce(g, mac, ip, 90) == 90 && g[0] == 0xFF);
 }
 
+static void test_arp(void) {
+  static const uint8_t mac[6] = {2, 0, 0, 0, 0, 1}, ip[4] = {10, 0, 0, 1}, peer[4] = {10, 0, 0, 9};
+  uint8_t req[64], rep[64];
+  const uint8_t *m, *a;
+  assert(build_arp_request(req, mac, ip, peer) == 60);
+  assert(req[0] == 0xFF && req[5] == 0xFF && req[12] == 0x08 && req[13] == 0x06 && req[21] == 1);
+  assert(memcmp(req + 38, peer, 4) == 0);
+  assert(arp_sender(req, 60, &m, &a) && memcmp(m, mac, 6) == 0 && memcmp(a, ip, 4) == 0);
+  /* the peer answers it as this code would */
+  static const uint8_t pmac[6] = {2, 0, 0, 0, 0, 9};
+  assert(frame_classify(req, 60, pmac, peer, &(struct udp_in){0}) == F_ARP_REQ);
+  assert(build_arp_reply(rep, req, pmac, peer) == 60 && rep[21] == 2);
+  assert(arp_sender(rep, 60, &m, &a) && memcmp(m, pmac, 6) == 0 && memcmp(a, peer, 4) == 0);
+  assert(!arp_sender(rep, 41, &m, &a));
+  rep[12] = 0x08; rep[13] = 0x00;
+  assert(!arp_sender(rep, 60, &m, &a));
+}
+
 static void test_ptp(void) {
   static const uint8_t m[6] = {0x02, 0x11, 0x22, 0x33, 0x44, 0x55};
   static const uint8_t id[10] = {0x02, 0x11, 0x22, 0xFF, 0xFE, 0x33, 0x44, 0x55, 0, 1};
@@ -614,6 +632,7 @@ int main(void) {
   test_civil();
   test_nmea();
   test_proto();
+  test_arp();
   test_ptp();
   puts("host tests passed");
   return 0;

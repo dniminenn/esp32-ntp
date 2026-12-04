@@ -98,6 +98,22 @@ int build_arp_announce(uint8_t* out, const uint8_t mac[6], const uint8_t ip[4],
   return len;
 }
 
+int build_arp_request(uint8_t* out, const uint8_t mac[6], const uint8_t ip[4],
+                      const uint8_t target[4]) {
+  int len = build_arp_announce(out, mac, ip, 60);
+  memcpy(out + ETH_HDR + 24, target, 4);
+  return len;
+}
+
+int arp_sender(const uint8_t* f, int len, const uint8_t** mac, const uint8_t** ip) {
+  const uint8_t* a = f + ETH_HDR;
+  if (len < ETH_HDR + 28 || get16(f + 12) != 0x0806) return 0;
+  if (get16(a) != 1 || get16(a + 2) != 0x0800 || a[4] != 6 || a[5] != 4) return 0;
+  *mac = a + 8;
+  *ip = a + 14;
+  return 1;
+}
+
 int build_icmp_reply(uint8_t* out, const uint8_t* req, int len) {
   int total = get16(req + ETH_HDR + 2);
   int flen = ETH_HDR + total;

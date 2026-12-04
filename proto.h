@@ -25,6 +25,11 @@ int build_arp_reply(uint8_t* out, const uint8_t* req, const uint8_t mac[6],
 /* Gratuitous ARP, padded with zeros to `len` bytes on the wire (60 minimum). */
 int build_arp_announce(uint8_t* out, const uint8_t mac[6], const uint8_t ip[4],
                        int len);
+/* Asks who has `target`. */
+int build_arp_request(uint8_t* out, const uint8_t mac[6], const uint8_t ip[4],
+                      const uint8_t target[4]);
+/* The sender's addresses in an ARP packet for Ethernet and IPv4: 1, or 0 if it is not one. */
+int arp_sender(const uint8_t* f, int len, const uint8_t** mac, const uint8_t** ip);
 int build_icmp_reply(uint8_t* out, const uint8_t* req, int len);
 /* Returns the frame length. The UDP checksum is left for udp_finish(). */
 int build_udp(uint8_t* out, const uint8_t mac[6], const uint8_t ip[4],

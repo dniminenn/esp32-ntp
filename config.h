@@ -12,6 +12,8 @@
 #ifndef CFG_MAC
 #define CFG_MAC {0x02, 0x00, 0x00, 0x00, 0x00, 0x01}
 #endif
+/* CFG_PROBES lists up to four NTP servers to measure against this clock, as
+ * {{10, 0, 0, 2}, {10, 0, 0, 3}}. They must be on the same network. */
 /* CFG_UPDATE_KEY, 64 hex digits kept in config.local.h, lets a new image be
  * sent over the network by whoever holds it. Left out, there is no such door. */
 /* PTP grandmaster: the domain to announce in, or -1 for no PTP. A grandmaster

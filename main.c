@@ -8,6 +8,7 @@
 #include "hw.h"
 #include "lib.h"
 #include "nmea.h"
+#include "ntpc.h"
 #include "proto.h"
 #include "ptp.h"
 #include "store.h"
@@ -401,8 +402,83 @@ static int stats_text2(char* buf, int max) {
   return (int)(o.p - buf);
 }
 
+#ifdef CFG_PROBES
+/* Other servers measured against this clock: one request a second to each. */
+#define PROBE_MAX 4
+#define PROBE_PORT 0xC400 /* our port for server i is this plus i */
+static const uint8_t probe_ip[][4] = CFG_PROBES;
+#define NPROBE ((int)(sizeof probe_ip / sizeof probe_ip[0]))
+_Static_assert(sizeof probe_ip / sizeof probe_ip[0] <= PROBE_MAX, "too many CFG_PROBES");
+static struct { struct ntpc c; uint8_t mac[6]; int have_mac, misses; } probe[PROBE_MAX];
+static int probe_i;
+
+/* Any ARP packet from a server we measure says where it is. */
+static void arp_learn(const uint8_t* f, int len) {
+  const uint8_t *m, *a;
+  if (!arp_sender(f, len, &m, &a)) return;
+  for (int i = 0; i < NPROBE; i++) {
+    if (memcmp(a, probe_ip[i], 4) != 0) continue;
+    memcpy(probe[i].mac, m, 6);
+    probe[i].have_mac = 1;
+  }
+}
+
+/* One request to server i, or an empty slot while this clock is no reference. */
+static void probe_send(int i) {
+  struct ntpc* c = &probe[i].c;
+  uint8_t req[48];
+  struct txr r;
+  uint32_t s = 0, f = 0;
+  /* a server that stopped answering may have a new Ethernet address */
+  if (c->pending && ++probe[i].misses >= 5) {
+    probe[i].have_mac = 0;
+    probe[i].misses = 0;
+  }
+  if (!net_ok || !(link_bits & 1) || !clk_valid() || clk_coasting()) {
+    ntpc_skip(c);
+  } else if (!probe[i].have_mac) {
+    ntpc_skip(c);
+    tx_plain(txb, build_arp_request(txb, mac, ip, probe_ip[i]), &r);
+  } else {
+    ntpc_request(c, req);
+    int len = build_udp(txb, mac, ip, probe[i].mac, probe_ip[i], (uint16_t)(PROBE_PORT + i), 123, req, 48);
+    udp_finish(txb);
+    int sent = tx_plain(txb, len, &r);
+    /* only a measured edge will do: a predicted one is the server's business */
+    ntpc_sent(c, sent && r.meas && clk_ntp(r.s, -cal_tx_q16, &s, &f), (uint64_t)s << 32 | f);
+  }
+}
+
+/* 1 if the datagram is for the client, whatever it is worth. */
+static int probe_reply(const struct udp_in* u, int timed, uint32_t cap) {
+  int i = u->dport - PROBE_PORT;
+  if (u->sport != 123 || i < 0 || i >= NPROBE) return 0;
+  if (memcmp(u->src_ip, probe_ip[i], 4) != 0) return 1;
+  uint32_t s = 0, f = 0;
+  int ok = timed && clk_ntp(cap, -cal_rx_q16, &s, &f);
+  if (ntpc_reply(&probe[i].c, u->payload, u->plen, ok, (uint64_t)s << 32 | f)) probe[i].misses = 0;
+  return 1;
+}
+
 #if DEBUG_PORT
-/* "s" and "t": the two pages of statistics. "U...": a new image, with
+static int probe_text(char* buf, int max) {
+  struct ob o = {buf, buf + max};
+  for (int i = 0; i < NPROBE; i++) {
+    ob_s(&o, "target "); ob_d(&o, i);
+    for (int k = 0; k < 4; k++) { ob_s(&o, k ? "." : " "); ob_d(&o, probe_ip[i][k]); }
+    ob_s(&o, " "); ob_d(&o, probe[i].c.sent);
+    ob_s(&o, " "); ob_d(&o, probe[i].c.ok);
+    ob_s(&o, "\n");
+    ntpc_text(&probe[i].c, i, &o);
+  }
+  return (int)(o.p - buf);
+}
+#endif
+#endif
+
+#if DEBUG_PORT
+/* "s" and "t": the two pages of statistics. "o": other servers as measured
+ * from here, with CFG_PROBES. "U...": a new image, with
  * CFG_UPDATE_KEY (update.h). Built with DEBUG_CMDS only:
  * "z" zero them, "c <rx_ns> <tx_ns>" set the calibration until the next
  * reset, "m <0|1>" measured or predicted transmit times, "d" the send log,
@@ -479,6 +555,9 @@ static void debug(const struct udp_in* u) {
   (void)e;
 #endif
   int n = cmd == 't' ? stats_text2(text, sizeof text) : stats_text(text, sizeof text);
+#ifdef CFG_PROBES
+  if (cmd == 'o') n = probe_text(text, sizeof text);
+#endif
   int len = build_udp(txb, mac, ip, pmac, pip, DEBUG_PORT, pport,
                       (const uint8_t*)text, n);
   udp_finish(txb);
@@ -490,6 +569,9 @@ static void handle(const uint8_t* f, int len, int timed, uint32_t cap) {
   struct udp_in u;
   struct txr r;
   st.frames++;
+#ifdef CFG_PROBES
+  arp_learn(f, len);
+#endif
   switch (frame_classify(f, len, mac, ip, &u)) {
     case F_ARP_REQ:
       st.arp++;
@@ -500,6 +582,9 @@ static void handle(const uint8_t* f, int len, int timed, uint32_t cap) {
       tx_plain(txb, build_icmp_reply(txb, f, len), &r);
       break;
     case F_UDP:
+#ifdef CFG_PROBES
+      if (probe_reply(&u, timed, cap)) break;
+#endif
       if (u.dport == 123) ntp(&u, timed, cap);
 #if CFG_PTP_DOMAIN >= 0
       else if (u.dport == PTP_EVENT_PORT) ptp_delay(&u, len, timed, cap);
@@ -678,6 +763,9 @@ void bare_main(void) {
            (uint32_t)((const uint8_t*)_text_end - (const uint8_t*)_text_start));
 #endif
   rtc_init();
+#ifdef CFG_PROBES
+  for (int i = 0; i < NPROBE; i++) ntpc_init(&probe[i].c, hw_rng() + ccount() + 0x9E3779B9u * (uint32_t)(i + 1));
+#endif
 #if CFG_PTP_DOMAIN >= 0
   ptp_port_init(&ptp, mac, CFG_PTP_DOMAIN);
 #endif
@@ -736,7 +824,14 @@ void bare_main(void) {
       ptp_second();
 #endif
       if (st.up % 10 == 0) status_line();
+#ifdef CFG_PROBES
+      probe_i = 0;
+#endif
     }
+#ifdef CFG_PROBES
+    if (probe_i < NPROBE && (uint32_t)(now - t_sec) >= (uint32_t)(probe_i + 1) * (TICK_HZ / 8))
+      probe_send(probe_i++);
+#endif
 
     if (net_ok) net_poll();
   }

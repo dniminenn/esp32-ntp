@@ -137,9 +137,10 @@ def push(b, path, confirm):
             off += len(part)
         elif st["upd_next"] != off:
             sys.exit("the board is at %d, not %d" % (st["upd_next"], off))
-        sys.stdout.write("\r%d of %d bytes" % (off, len(img)))
-        sys.stdout.flush()
-    print()
+        if sys.stdout.isatty():
+            sys.stdout.write("\r%d of %d bytes" % (off, len(img)))
+            sys.stdout.flush()
+    print("\r%d bytes written" % len(img))
     wait_for(b, lambda s: s["upd_phase"] == 4, 60, "verify")
     st = b.signed(b"c", "commit", sha)
     if st["upd_err"]:

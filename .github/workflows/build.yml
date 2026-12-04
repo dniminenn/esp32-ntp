@@ -31,3 +31,7 @@ jobs:
       - run: make
       - name: With the PTP grandmaster
         run: make clean && make EXTRA=-DCFG_PTP_DOMAIN=0
+      - name: With updates over the network and the NTP client
+        run: |
+          printf '#define CFG_UPDATE_KEY "%064d"\n#define CFG_PROBES {{10, 0, 0, 2}, {10, 0, 0, 3}}\n' 0 > config.local.h
+          make clean && make
