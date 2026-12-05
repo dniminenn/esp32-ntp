@@ -74,8 +74,10 @@ What those numbers do and do not mean:
   A straight line trails such a crystal: in an unheated building, 2.5 C of warming in ten
   minutes moved the crystal 5.6 parts in 1e9 each second, and for those minutes the served
   time was 0.5 us behind, as two other GPS clocks saw it. That was before the fit could
-  bend. No warming like it fell in the 15 hours above, so the bending fit has been checked
-  against it only in the host tests, where a crystal moving that fast leaves 3 ns.
+  bend. Since then 2 C of warming in ten minutes moved the crystal 1.1 parts in 1e9 each
+  second, where a line would have trailed by 90 ns: the three observers' readings moved by
+  4 to 8 ns, inside their scatter. A crystal moving 5.6 parts in 1e9 each second has been
+  tried only in the host tests, where it leaves 3 ns.
 
 ## The timed send
 
