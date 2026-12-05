@@ -55,6 +55,10 @@ What those numbers do and do not mean:
   software adds microseconds of its own.
 - Samples that queue behind other traffic arrive late by microseconds. Their round-trip
   delay grows by twice the offset error, so a client that filters on delay drops them.
+- The clock is a fit of the last 32 pulses that bends with a crystal whose rate is moving.
+  A straight line trails such a crystal: in an unheated building, 2.5 C of warming in ten
+  minutes moved the crystal 5.6 parts in 1e9 each second, and for those minutes the served
+  time was 0.5 us behind, as two other GPS clocks saw it.
 
 ## The timed send
 
