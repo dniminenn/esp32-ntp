@@ -34,16 +34,31 @@ are compiled in; see [Configuration](#configuration).
 
 ## Accuracy
 
-Measured over a 6.8 hour run by two NTP clients with NIC hardware timestamping, each with
-its own GPS reference, using interleaved mode:
+Measured over 15 hours, one request a second, by three NTP clients that stamp in hardware
+and each have their own GPS reference, using interleaved mode:
 
-| Observer | Mean offset | Scatter of one-minute means | Range |
-|---|---|---|---|
-| Intel i226, one switch away | +0.5 ns | 11 ns | -30 to +42 ns |
-| Intel i210 with a NEO-M9N | -6.6 ns | 16 ns | -55 to +42 ns |
+| Observer | Mean offset | Scatter of one-minute means | 95% of minutes within | Range |
+|---|---|---|---|---|
+| Intel i226, one switch away | +11 ns | 11 ns | 21 ns of the mean | -29 to +47 ns |
+| Intel i210 with a NEO-M9N | -10 ns | 15 ns | 31 ns of the mean | -58 to +57 ns |
+| BeagleBone Black running [bbb-pps-pru](https://github.com/dniminenn/bbb-pps-pru) | +5 ns | 24 ns | 48 ns of the mean | -76 to +87 ns |
 
-Over the same hours the two observers read each other with 14 ns of scatter, so the clock is
-about as steady as they can resolve.
+Over the same hours the first two observers read each other with 14 ns of scatter, and the
+third read them with 19 and 24 ns, as much as it read this clock with, so the clock is
+about as steady as they can resolve. Hour by hour the first observer's scatter ran from 6
+to 12 ns.
+
+- **Stability.** The error does not build up. The Allan deviation of the first observer's
+  minute means, the observer's own noise included, falls from 1.5e-10 at one minute to
+  1.6e-11 at 16 minutes, 4.6e-12 at one hour and 1.2e-12 at four hours.
+- **Basic mode.** The second observer also asked in basic mode: -10 ns, 31 ns of scatter,
+  -120 to +90 ns. The firmware scores each predicted transmit time against the measured
+  one: over 167,000 sends the error was 94 ns RMS and never outside -213 to +225 ns.
+- **The pulse fit** left a residual of 6.8 ns RMS at the median, 2.9 to 9.2 ns, over
+  54,000 pulses with none rejected.
+- **Requests.** 167,000 arrived. 86 of them, one in 2,000, got no hardware receive stamp
+  and so no answer.
+- **Conditions.** An unheated building cooling from 2.5 C to 0.5 C.
 
 What those numbers do and do not mean:
 
@@ -51,14 +66,16 @@ What those numbers do and do not mean:
   `CAL_TX_NS` in `config.h` are the W5500's receive and transmit latency). Another switch or
   cable needs its own calibration; the scatter does not depend on it.
 - A client sees this only with hardware timestamping and interleaved mode. A basic-mode
-  reply carries a predicted transmit time, good to about 100 ns, and a client stamping in
-  software adds microseconds of its own.
+  reply carries a predicted transmit time, and a client stamping in software adds
+  microseconds of its own.
 - Samples that queue behind other traffic arrive late by microseconds. Their round-trip
   delay grows by twice the offset error, so a client that filters on delay drops them.
 - The clock is a fit of the last 32 pulses that bends with a crystal whose rate is moving.
   A straight line trails such a crystal: in an unheated building, 2.5 C of warming in ten
   minutes moved the crystal 5.6 parts in 1e9 each second, and for those minutes the served
-  time was 0.5 us behind, as two other GPS clocks saw it.
+  time was 0.5 us behind, as two other GPS clocks saw it. That was before the fit could
+  bend. No warming like it fell in the 15 hours above, so the bending fit has been checked
+  against it only in the host tests, where a crystal moving that fast leaves 3 ns.
 
 ## The timed send
 
