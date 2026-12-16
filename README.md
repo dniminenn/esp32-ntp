@@ -11,6 +11,12 @@ and keeps better time.
 
 **Writeup of the original build:** [Building a GPS stratum 1 NTP server on an ESP32](https://dnim.dev/blog/esp32-stratum-1-ntp)
 
+**Side project:** [esp32p4-ptp](https://github.com/dniminenn/esp32p4-ptp), a test of the same
+idea on the ESP32-P4, whose Ethernet MAC has its own IEEE 1588 clock that stamps every frame.
+It is not a one-to-one port. Measured side by side by the same observer, this ESP32 with its
+MCPWM capture was just as tight (10 ns scatter of one-minute means, against 15 ns), for less
+money.
+
 ## What it does
 
 - **NTP**, Stratum 1 from GPS and PPS, with interleaved mode (RFC 9769).
