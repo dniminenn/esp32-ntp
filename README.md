@@ -169,8 +169,12 @@ SPI controllers by register. The GPS and W5500 connections are drawn in
 | W5500 CS | 25 | | DS3231 SCL | 22 |
 | W5500 RST | 26 | | DS3231 32K | 27 |
 | W5500 INT | 34 | | MAX7219 CS / CLK / DIN | 5 / 18 / 23 |
+| GPS RX from ESP32 TX | 17 | | | |
 
 The GPS must send RMC sentences at 9600 baud. The DS3231 and the display are optional.
+The wire to the GPS's RX is optional too: over it the clock asks a u-blox receiver how far
+off each pulse is (UBX-TIM-TP) and corrects for it. Without it, or with a receiver that does
+not answer, the pulses are taken as they come.
 
 ## Build and flash
 

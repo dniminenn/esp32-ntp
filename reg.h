@@ -44,6 +44,7 @@
 #define SIG_PWM0_CAP0_IN 109
 #define SIG_PWM0_CAP1_IN 110
 #define SIG_U2RXD_IN 198
+#define SIG_U2TXD_OUT 198
 
 /* IO_MUX: the pad registers are not in pin order */
 #define IO_MUX_BASE 0x3FF49000
@@ -67,6 +68,7 @@
 #define UART0_BASE 0x3FF40000
 #define UART2_BASE 0x3FF6E000
 #define UART0_FIFO_AHB REG(0x60000000)
+#define UART2_FIFO_AHB REG(0x6002E000)
 #define UART_FIFO(b) REG((b) + 0x00)
 #define UART_CLKDIV(b) REG((b) + 0x14)
 #define UART_STATUS(b) REG((b) + 0x1C)

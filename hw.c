@@ -5,6 +5,7 @@ static uint32_t iomux(int pin) {
   switch (pin) {
     case 5: return 0x6c;
     case 16: return 0x4c;
+    case 17: return 0x50;
     case 18: return 0x70;
     case 19: return 0x74;
     case 21: return 0x7c;
@@ -72,6 +73,10 @@ int gps_getc(void) {
   uint32_t st = UART_MEM_RX_STATUS(UART2_BASE);
   if (((st >> 2) & 0x7FF) == ((st >> 13) & 0x7FF)) return -1;
   return (int)(UART_FIFO(UART2_BASE) & 0xFF);
+}
+
+void gps_putc(uint8_t c) {
+  if (((UART_STATUS(UART2_BASE) >> 16) & 0xFF) < 120) UART2_FIFO_AHB = c;
 }
 
 uint32_t hw_cc2cap(void) {
@@ -237,5 +242,6 @@ void hw_init(void) {
   UART_CLKDIV(UART2_BASE) = (div16 >> 4) | ((div16 & 15) << 20);
   UART_CONF0(UART2_BASE) = UART_CONF0_8N1_APB;
   pin_in(PIN_GPS_RX, SIG_U2RXD_IN, 1);
+  pin_out(PIN_GPS_TX, SIG_U2TXD_OUT);
   while (gps_getc() >= 0) {}
 }

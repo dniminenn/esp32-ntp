@@ -31,7 +31,8 @@
 #define PIN_W5_RST 26
 #define PIN_W5_INT 34
 #define PIN_PPS 19
-#define PIN_GPS_RX 16
+#define PIN_GPS_RX 16 /* the receiver's TX */
+#define PIN_GPS_TX 17 /* the receiver's RX */
 #define PIN_DISP_CS 5
 #define PIN_DISP_SCLK 18
 #define PIN_DISP_MOSI 23

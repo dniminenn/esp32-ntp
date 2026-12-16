@@ -3,6 +3,7 @@
 #include "clock.h"
 #include "config.h"
 #include "nmea.h"
+#include "ubx.h"
 #include "proto.h"
 #include "ptp.h"
 #include "tcxo.h"
@@ -721,6 +722,68 @@ static void test_ptp(void) {
   assert(len == 86 && f[ETH_HDR + 8] == 1 && csum16(f + ETH_HDR, 20, 0) == 0xFFFF);
 }
 
+/* what the firmware sends the receiver */
+static uint8_t gps_out[64];
+static int gps_out_n;
+void gps_putc(uint8_t c) { if (gps_out_n < 64) gps_out[gps_out_n++] = c; }
+
+static void ubx_tp(uint32_t tow_ms, int32_t err, uint8_t flags, int spoil) {
+  uint8_t f[24] = {0xB5, 0x62, 0x0D, 0x01, 16, 0}, a = 0, b = 0;
+  memcpy(f + 6, &tow_ms, 4);
+  memcpy(f + 14, &err, 4);
+  f[20] = flags;
+  for (int i = 2; i < 22; i++) { a = (uint8_t)(a + f[i]); b = (uint8_t)(b + a); }
+  f[22] = a;
+  f[23] = (uint8_t)(b + spoil);
+  for (int i = 0; i < 24; i++) assert(ubx_feed(f[i]));
+}
+
+static void test_ubx(void) {
+  static const uint8_t want[] = {0xB5, 0x62, 0x0A, 0x04, 0, 0, 0x0E, 0x34,
+                                 0xB5, 0x62, 0x06, 0x01, 3, 0, 0x0D, 0x01, 1, 0x19, 0x69};
+  ubx_second();
+  assert(gps_out_n == sizeof want && !memcmp(gps_out, want, sizeof want));
+  ubx_second();
+  assert(gps_out_n == sizeof want);
+
+  /* 2026-12-15 23:52:26 UTC is 258746 s into the week, 258764 of GPS time */
+  uint32_t sec = civil_to_ntp(2026, 12, 15, 23, 52, 26);
+  int32_t ps = 1;
+  assert(!ubx_pulse_err(sec, &ps) && ps == 1);
+  ubx_tp(258764000, 7074, 2, 0);
+  assert(ubx_pulse_err(sec, &ps) && ps == 7074);
+  ubx_tp(258765000, -9992, 2, 0); /* already the next one */
+  assert(ubx_pulse_err(sec, &ps) && ps == 7074);
+  assert(ubx_pulse_err(sec + 1, &ps) && ps == -9992);
+  ps = 5;
+  assert(!ubx_pulse_err(sec + 2, &ps) && ps == 5);
+  ubx_tp(258748000, 300, 1, 0); /* the same by UTC */
+  assert(ubx_pulse_err(sec + 2, &ps) && ps == 300);
+  ubx_tp(258749000, 400, 0x11, 0); /* error not known */
+  assert(!ubx_pulse_err(sec + 3, &ps));
+  ubx_tp(258750000, 500, 1, 1); /* checksum wrong */
+  assert(!ubx_pulse_err(sec + 4, &ps) && ubx_get_stats()->bad == 1);
+  assert(!ubx_feed('$'));
+  gps_out_n = 0;
+  for (int i = 0; i < 10; i++) ubx_second(); /* silent: asked again */
+  assert(gps_out_n == sizeof want);
+
+  /* pulses on the edges of a 48 MHz clock: the stated error brings the fit to the second */
+  double rms[2];
+  for (int use = 0; use < 2; use++) {
+    clk_init();
+    for (int k = 0; k < 60; k++) {
+      double t = 80000000.0 * (k + 1), step = 80e6 / 48e6, ph = 0.37 * k;
+      double late = (ph - floor(ph) - 0.5) * step; /* ticks from the second to the edge */
+      int32_t err = (int32_t)(-late * 12500);
+      clk_pulse((uint32_t)(int64_t)floor(t + late), use ? (int32_t)((int64_t)err * 65536 / 12500) : 0, 1, sec + (uint32_t)k);
+    }
+    rms[use] = clk_get_stats()->resid_rms_q8 * 12.5 / 256;
+  }
+  printf("receiver clock steps: fit residual %.1f ns as they come, %.1f corrected\n", rms[0], rms[1]);
+  assert(rms[1] < rms[0] * 0.75);
+}
+
 int main(void) {
   setvbuf(stdout, NULL, _IONBF, 0);
   test_math();
@@ -733,6 +796,7 @@ int main(void) {
   test_disp();
   test_civil();
   test_nmea();
+  test_ubx();
   test_proto();
   test_arp();
   test_ptp();

@@ -8,7 +8,7 @@ PORT ?= /dev/ttyUSB0
 VERSION ?= $(shell git describe --always --dirty 2>/dev/null || echo unknown)
 
 B := build
-SRC_C := main.c hw.c w5.c clock.c tcxo.c ds3231.c flash.c store.c disp.c proto.c ptp.c nmea.c lib.c \
+SRC_C := main.c hw.c w5.c clock.c tcxo.c ds3231.c flash.c store.c disp.c proto.c ptp.c nmea.c ubx.c lib.c \
   sha256.c update.c ntpc.c
 SRC_S := vectors.S start.S fire.S
 OBJ := $(SRC_C:%.c=$(B)/%.o) $(SRC_S:%.S=$(B)/%.o)
@@ -58,7 +58,7 @@ update: $(B)/bare.bin
 
 test: | $(B)
 	$(CC) -std=gnu11 -O2 -Wall -Wextra -I. -o $(B)/host_test \
-	  test/host_test.c clock.c tcxo.c store.c disp.c proto.c ptp.c nmea.c -lm
+	  test/host_test.c clock.c tcxo.c store.c disp.c proto.c ptp.c nmea.c ubx.c -lm
 	$(B)/host_test
 	$(CC) -std=gnu11 -O2 -Wall -Wextra -fno-tree-loop-distribute-patterns -I. -o $(B)/update_test \
 	  test/update_test.c update.c sha256.c lib.c

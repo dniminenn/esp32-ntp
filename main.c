@@ -8,6 +8,7 @@
 #include "hw.h"
 #include "lib.h"
 #include "nmea.h"
+#include "ubx.h"
 #include "ntpc.h"
 #include "proto.h"
 #include "ptp.h"
@@ -346,6 +347,16 @@ static int stats_text2(char* buf, int max) {
   const struct rtc_stats* r = rtc_get_stats();
   int edges = 0;
   for (int i = 0; i < TCXO_BINS; i++) edges += (tb->hi_n[i] != 0) + (tb->lo_n[i] != 0);
+  const struct ubx_stats* u = ubx_get_stats();
+  ob_s(&o, "gps_version ");
+  ob_s(&o, u->version[0] ? u->version : "-");
+  ob_s(&o, "\n");
+  ob_kv(&o, "gps_tp_ack", u->ack);
+  ob_kv(&o, "gps_tp", u->tp_n);
+  ob_kv(&o, "gps_ubx_bad", u->bad);
+  ob_kv(&o, "pps_corrected", u->paired);
+  ob_kv(&o, "pps_uncorrected", u->unpaired);
+  ob_kv(&o, "pps_err_ps", u->err_ps);
   ob_kv(&o, "locked", clk_valid());
   ob_kv(&o, "holdover", holdover);
   ob_kv(&o, "coast_s", clk_coast_s());
@@ -784,7 +795,11 @@ void bare_main(void) {
     if (pps_pending()) {
       uint32_t cap = pps_take(), before = clk_get_stats()->pulses;
       /* the sentence before a pulse names the second that pulse ended */
-      if (!pps_ignore_s) clk_pulse(cap, 0, rmc_fresh, rmc_sec + 1);
+      if (!pps_ignore_s) {
+        int32_t ps = 0; /* from the edge to the second, as the receiver puts it */
+        if (rmc_fresh) ubx_pulse_err(rmc_sec + 1, &ps);
+        clk_pulse(cap, (int32_t)((int64_t)ps * 65536 / 12500), rmc_fresh, rmc_sec + 1);
+      }
       rmc_fresh = 0;
       if (clk_get_stats()->pulses != before && clk_fit_full()) {
         /* the RTC is set and checked against whole seconds of GPS time */
@@ -807,7 +822,7 @@ void bare_main(void) {
 #endif
 
     for (int c; (c = gps_getc()) >= 0;)
-      if (nmea_feed((char)c, &rmc_sec)) rmc_fresh = 1;
+      if (!ubx_feed((uint8_t)c) && nmea_feed((char)c, &rmc_sec)) rmc_fresh = 1;
 
     if ((uint32_t)(now - t_sec) >= TICK_HZ) {
       t_sec += TICK_HZ;
@@ -815,6 +830,7 @@ void bare_main(void) {
       if (pps_ignore_s) pps_ignore_s--;
       discipline_second();
       rtc_second();
+      ubx_second();
       store_second();
 #ifdef CFG_UPDATE_KEY
       upd_stir(hw_rng(), now);

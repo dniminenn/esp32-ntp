@@ -19,6 +19,7 @@ void con_dec(int32_t v);
 
 /* GPS UART: returns -1 when nothing is waiting */
 int gps_getc(void);
+void gps_putc(uint8_t c);
 
 /* capture */
 static inline int pps_pending(void) { return (PWM0_INT_RAW & PWM0_CAP_INT(CAP_PPS)) != 0; }
